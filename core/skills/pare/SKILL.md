@@ -1,9 +1,9 @@
 ---
 name: pare
 description: "The Pruner — cuts code a scope no longer needs without changing what it does, and records numbers on every pass. Proven cuts (dead files, unused exports, unused packages) come from tools and are applied one per commit on a side branch; judgement cuts (over-built layers) are proposed for one founder approval. Self-improving. TRIGGER when: user asks to prune, trim, slim down or remove dead code, unused exports or unused dependencies, says the code is bloated or over-built, or smith's pare hook fires."
-compatibility: Requires repomix (needs Node), osv-scanner and hyperfine (installed by /forge when approved)
+compatibility: Requires repomix and knip (need Node), osv-scanner, hyperfine, ruff, vulture and deptry (installed by /forge when approved)
 metadata:
-  forge-tools: "npm:repomix@1.19.0=repomix aqua:google/osv-scanner@2.7.1=osv-scanner aqua:sharkdp/hyperfine@2.0.0=hyperfine"
+  forge-tools: "npm:repomix@1.19.0=repomix aqua:google/osv-scanner@2.7.1=osv-scanner aqua:sharkdp/hyperfine@2.0.0=hyperfine npm:knip@6.49.0=knip aqua:astral-sh/ruff@0.17.6=ruff pipx:vulture@2.16.0=vulture pipx:deptry@0.25.1=deptry"
 ---
 <!-- model: sonnet | tool runs, one-cut commits and measuring at sonnet; the judgement-cut proposals and the final verdict at opus; the review that follows (/poke) carries its own tier -->
 
@@ -42,7 +42,7 @@ Two kinds of cut, counted separately in every record.
 | Python | `vulture`, `ruff` (F401 unused import, F841 unused variable), `deptry` |
 | Anything else | None. The scope is report-only (no_tool) |
 
-Pass `--version` of each tool used into the record's `tools`. A tool that is not installed is a gap, not a reason to guess (`/forge` offers to install repomix, osv-scanner and hyperfine): report it, and cut nothing that tool would have vouched for.
+Pass `--version` of each tool used into the record's `tools`. A tool that is not installed is a gap, not a reason to guess (`/forge` offers to install every tool this skill declares): report it, and cut nothing that tool would have vouched for.
 
 ### Never cut
 
