@@ -1,5 +1,5 @@
 {
-  "lastRun": "2026-11-18",
+  "lastRun": "2026-11-28",
   "processedEntries": [
     "Cloudflare Registrar + Email Routing Is the Default Bootstrap Stack",
     "Mock Auth in Staging Must Use the Real Auth Library, Not Manual Session Creation",
@@ -324,7 +324,11 @@
     "Error Handler Environment Check (2026-09-30)",
     "Integer Money Pattern (2026-09-30)",
     "Build From Source Is Not a Malware Control \u2014 Pin + Review + Lock Is (2026-09-30)",
-    "Reimplement the Technique, Not the Tool \u2014 Scope to Your Actual Profile (2026-09-30)"
+    "Reimplement the Technique, Not the Tool \u2014 Scope to Your Actual Profile (2026-09-30)",
+    "Game builds: engine changes over hand-crafted ones (founder standing order, 2026-11-25)",
+    "Turning a Loop Into a Timed Playlist Makes the Typed Length Load-Bearing (2026-11-24)",
+    "Normalising a Measured Value Hides the Raw One From Every Rule That Needed It (2026-11-23)",
+    "A Utility Control Styled Like Its Neighbour Joins the Neighbour's Group (2026-11-21)"
   ],
   "promotedEntries": [
     "Opus exists, cost analysis before blueprint",

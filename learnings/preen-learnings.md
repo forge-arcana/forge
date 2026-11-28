@@ -142,3 +142,7 @@ Conflicts for the founder to rule on at /forge (flagged, not overridden):
 - Process: the design director advises, the founder picks. Show variants side by side (current, move 1, moves 1+2) at desktop and phone sizes, light and dark, tested at the founder's actual viewport, with fonts embedded because the page viewer blocks external ones. Add one move at a time; type tweaks alone are not felt.
 - Known failures: wireframes ("no taste"), invented UI, pale pages with no picture or brand colour, and grids of unaligned captures.
 **Apply when**: Building or reviewing any product landing page, or briefing a design or build agent for one.
+
+## A Utility Control Styled Like Its Neighbour Joins the Neighbour's Group (2026-11-21)
+**Learning**: Restyling a theme toggle to match the account control (uppercase spaced text) read correctly on desktop, where it sits beside the sign-out control, but on a 375px bar where the account control had moved to the footer, the toggle sat flush after the nav tabs in near-identical type and read as one more tab. Check a restyled control at every breakpoint for what it sits next to, not only what it matches; group by function (utility controls together), or separate with a hairline.
+**Apply when**: Reviewing any control restyled to "match" another, especially in a responsive top bar.
