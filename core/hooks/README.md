@@ -36,6 +36,64 @@ no `.message.model` line yet. Both hooks fail open there — and first prompts
 are exactly when large investigation fan-outs happen. No sturdier model
 signal is exposed to a hook payload today.
 
+### Local add-on
+
+A user with an exceptional per-user need can adjust the tier pair without
+editing it, by placing an executable beside the deployed hooks (the git-hooks
+`.local` convention). Parallel hooks cannot replace each other's output, so the
+point lives inside these two hooks. The add-on is run as a child process, never
+sourced.
+
+- **`tier-routing.local`**: consulted on every run, whatever the tier, after
+  forge's text is computed (empty on tiers where forge says nothing). Called as
+  `tier-routing.local "<model-id>"` with forge's text on stdin (empty stdin when
+  there is none). The model id may be empty when unknown (first prompt, missing
+  transcript); forge's text is then empty too. Exit 0 with non-empty stdout:
+  that stdout is the text. Anything else: forge's text stands. The hook then
+  emits as usual: nothing for empty text, otherwise the same JSON.
+- **`tier-guard.local`**: run only when a rule has fired, just before the deny
+  is emitted. Called as `tier-guard.local "<gate>"`, gate `write` or `spawn`,
+  with the hook payload on stdin. It stands the block down only by exiting 0
+  with stdout that reads `allow` once trailing whitespace (spaces, tabs,
+  newlines, CR) is trimmed; the hook then allows as if no rule fired. Leading
+  whitespace, other case or any other text keeps the block.
+
+Guards, both hooks. Linux only: the checks use GNU `stat`, `readlink -f` and
+`timeout`. Any failed check, or any of those missing, means the add-on is
+treated as absent, silently. Exactly these are checked:
+
+- **Path**: `$HOME/.claude/hooks/<name>` only; no env var, cwd or forge path
+  moves it, and a relative `$HOME` disables it.
+- **Link owner**: the path itself (lstat, not followed) is owned by the
+  current user, so a link someone else planted (in a hooks dir they can
+  write) is refused. The test suite runs as one user and cannot create a link
+  owned by another uid, so this check is documented, not tested.
+- **Target**: the path is resolved with `readlink -f`; both the path and the
+  target are regular executable files owned by the current user and neither
+  group- nor world-writable. The target is what runs.
+- **Target's directory**: owned by the current user or root, and neither group-
+  nor world-writable, so nobody else can swap the file in it.
+
+Nothing past the target's directory is checked: the add-on is responsible for
+anything it execs, sources or reads (keep those owner-only too).
+
+Running it:
+
+- Fixed 2s budget under `timeout` (TERM to its process group, KILL 1s later),
+  well under the hooks' own timeout. Its stdin and stdout are private temp
+  files, not pipes, so a child that detaches and keeps stdout open cannot hold
+  the hook past the budget; the temp files are removed on every path.
+- At most 16384 bytes of stdout are read; more is a failure and forge's
+  behaviour stands. Its stderr is discarded; a crash, timeout or bad output
+  falls back to forge's behaviour.
+- With no add-on present, output is byte-identical to the hooks without this
+  point (golden fixtures in `core/scripts/tests/fixtures/tier-local-addon/`).
+
+Casts never touch it: `cast-deploy.sh --hooks` copies and `--verify-hooks`
+compares only forge's `core/hooks/*.sh` names, wiring lists only forge's own
+hooks, and `/forge` triage does not scan the hooks dir. The add-on is the
+user's to keep. Test: `bash core/scripts/tests/test-tier-local-addon.sh`.
+
 ## Arts commit gate
 
 `arts-gate.sh` — `PreToolUse` hook, matcher `Bash`. Enforces "Builds Go

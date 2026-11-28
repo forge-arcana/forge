@@ -1,0 +1,6 @@
+{
+  "hookSpecificOutput": {
+    "hookEventName": "UserPromptSubmit",
+    "additionalContext": "You are running on claude-haiku-5-5 — a cheap-tier model. Writes are allowed. No delegation required."
+  }
+}

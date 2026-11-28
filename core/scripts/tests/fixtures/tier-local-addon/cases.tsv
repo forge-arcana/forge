@@ -1,0 +1,35 @@
+# Golden no-add-on cases for test-tier-local-addon.sh. One row per case:
+# <label> TAB <hook: route|guard> TAB <payload> TAB <env assignment or ->
+# payload: rpay:<model> (routing, transcript with that model), wpay:<model>
+# (Write), spay:<model> (Agent, no model param), epay:<model> (Edit),
+# npay:<model> (NotebookEdit), mpay:<model> (Agent with model param),
+# sub (Write from a subagent), fork (fork spawn), raw:<literal payload>.
+# <label>.out holds the hook's exact stdout with no add-on present, frozen
+# from the hook bodies before the add-on point changed. Never regenerate
+# these to make a test pass: a diff here is a behaviour change.
+route-fable	route	rpay:claude-fable-5-2	-
+route-opus	route	rpay:claude-opus-5-5	-
+route-mythos	route	rpay:claude-mythos-5	-
+route-haiku	route	rpay:claude-haiku-5-5	-
+route-sonnet	route	rpay:claude-sonnet-5-5	-
+route-nonexistent	route	raw:{"transcript_path":"/nonexistent"}	-
+route-empty	route	raw:	-
+route-notjson	route	raw:{not json	-
+route-emptyobj	route	raw:{}	-
+guard-write-fable	guard	wpay:claude-fable-5-2	-
+guard-edit-fable	guard	epay:claude-fable-5-2	-
+guard-notebook-opus	guard	npay:claude-opus-5-5	-
+guard-spawn-opus	guard	spay:claude-opus-5-5	-
+guard-spawn-model	guard	mpay:claude-fable-5-2	-
+guard-write-sonnet	guard	wpay:claude-sonnet-5-5	-
+guard-spawn-haiku	guard	spay:claude-haiku-5-5	-
+guard-subagent	guard	sub	-
+guard-fork	guard	fork	-
+guard-read	guard	raw:{"tool_name":"Read"}	-
+guard-unknown-model	guard	raw:{"tool_name":"Write","transcript_path":"/nonexistent"}	-
+guard-empty	guard	raw:	-
+guard-notjson	guard	raw:{not json	-
+guard-write-hatch-edits	guard	wpay:claude-fable-5-2	FORGE_ALLOW_INLINE_EDITS=1
+guard-spawn-hatch-edits	guard	spay:claude-fable-5-2	FORGE_ALLOW_INLINE_EDITS=1
+guard-write-hatch-spawn	guard	wpay:claude-fable-5-2	FORGE_ALLOW_UNTRIAGED_SPAWN=1
+guard-spawn-hatch-spawn	guard	spay:claude-fable-5-2	FORGE_ALLOW_UNTRIAGED_SPAWN=1

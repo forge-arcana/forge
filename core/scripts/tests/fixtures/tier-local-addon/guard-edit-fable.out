@@ -1,0 +1,7 @@
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "Blocked: Edit on claude-fable-5-2. Top-tier sessions plan and delegate; they do not write artifacts. Spawn a subagent to make this change and pass model: sonnet (or model: haiku if it is purely mechanical). Give it the exact change you want — you have already done the thinking. Delegating does not skip the arts: a feature or multi-file change goes through /smith, and is gated by /poke, /pound (security, identity, auth) and /preen (UI) before /wrap. To override for a one-off, restart with FORGE_ALLOW_INLINE_EDITS=1 set."
+  }
+}

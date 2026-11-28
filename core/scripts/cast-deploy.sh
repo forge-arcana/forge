@@ -518,9 +518,10 @@ deploy_hooks() {
     local base dest
     base=$(basename "$f")
     dest="$MEMBRANE_HOOKS/$base"
-    cp "$f" "$dest"
-    chmod +x "$dest"
-    echo "| $base | DEPLOYED | $(stat -c %s "$f") bytes |"
+    # Fixed 755, never the source's mode: a group-writable forge checkout must
+    # not make the deployed hook (which runs on every prompt) group-writable.
+    install -m 755 "$f" "$dest"
+    echo "| $base | DEPLOYED | $(stat -c %s "$f") bytes, mode $(stat -c %a "$dest") |"
   done
   if [[ "$any" -eq 0 ]]; then
     echo "| hooks | SKIP | no *.sh files found in $FORGE_HOOKS |"
@@ -532,6 +533,14 @@ deploy_hooks() {
   unlink_retired_hooks
   echo ""
   echo "**Hooks deploy complete — bodies installed and forge hook entries wired in $MEMBRANE_SETTINGS_FILE**"
+}
+
+# True when a deployed hook body is neither group- nor world-writable.
+_hook_mode_safe() {
+  local mode
+  mode=$(stat -c %a -- "$1" 2>/dev/null) || return 1
+  [[ "$mode" =~ ^[0-7]+$ ]] || return 1
+  (( (8#$mode & 8#022) == 0 ))
 }
 
 verify_hooks() {
@@ -552,6 +561,9 @@ verify_hooks() {
       errors=$((errors + 1))
     elif ! diff -q "$f" "$dest" >/dev/null 2>&1; then
       echo "| $base | DIFFERS | Drift between forge and membrane — run cast-deploy.sh --hooks |"
+      errors=$((errors + 1))
+    elif ! _hook_mode_safe "$dest"; then
+      echo "| $base | WRITABLE | deployed body is mode $(stat -c %a "$dest" 2>/dev/null) (group- or world-writable) — run cast-deploy.sh --hooks |"
       errors=$((errors + 1))
     else
       echo "| $base | OK | In sync |"

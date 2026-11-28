@@ -48,6 +48,54 @@
 
 set -uo pipefail
 
+# --- Local add-on (core/hooks/README.md "Local add-on"). This block is
+# byte-identical in tier-routing.sh and tier-guard.sh; a test holds them equal.
+# local_addon <name> <arg> <stdin-text>: runs $HOME/.claude/hooks/<name> as a
+# child process (never sourced) under a fixed 2s budget (TERM to its process
+# group, then KILL 1s later), stderr discarded. Its stdin and stdout are private
+# temp files, never pipes, so a child it leaves behind cannot hold the hook past
+# the budget; the temp dir is removed on every path. Prints its stdout and
+# returns its exit status; stdout over 16384 bytes is a failure (125, nothing
+# printed). Returns 125 without running anything when the add-on is absent or
+# fails a guard: the path and its readlink -f target are regular executable
+# files owned by this user and neither group- nor world-writable; the path
+# itself (lstat, so a link) is owned by this user; the target's directory is
+# owned by this user or root and neither group- nor world-writable. The path
+# comes from $HOME only; no env var, cwd or forge path can move it. Linux only
+# (GNU stat, readlink -f, timeout); any failed check means absent.
+local_addon() (
+  home="${HOME:-}"
+  case "$home" in /*) ;; *) exit 125 ;; esac
+  path="$home/.claude/hooks/$1"
+  [ -e "$path" ] || exit 125
+  command -v timeout >/dev/null 2>&1 || exit 125
+  target="$(readlink -f -- "$path" 2>/dev/null)" || exit 125
+  [ -n "$target" ] || exit 125
+  [ "$(stat -c %u -- "$path" 2>/dev/null)" = "$EUID" ] || exit 125
+  for f in "$path" "$target"; do
+    [ -f "$f" ] && [ -x "$f" ] && [ -O "$f" ] || exit 125
+  done
+  dir="${target%/*}"
+  [ -n "$dir" ] || dir=/
+  [ -d "$dir" ] || exit 125
+  case "$(stat -c %u -- "$dir" 2>/dev/null)" in "$EUID"|0) ;; *) exit 125 ;; esac
+  for f in "$path" "$target" "$dir"; do
+    mode="$(stat -L -c %a -- "$f" 2>/dev/null)" || exit 125
+    case "$mode" in ''|*[!0-7]*) exit 125 ;; esac
+    [ $(( 8#$mode & 8#022 )) -eq 0 ] || exit 125
+  done
+  tmp="$(mktemp -d 2>/dev/null)" || exit 125
+  trap 'rm -rf -- "$tmp"' EXIT
+  trap 'exit 125' HUP INT TERM
+  printf '%s' "$3" >"$tmp/in" 2>/dev/null || exit 125
+  timeout -k 1 2 "$target" "$2" <"$tmp/in" >"$tmp/out" 2>/dev/null
+  rc=$?
+  [ "$(head -c 16385 -- "$tmp/out" 2>/dev/null | wc -c)" -le 16384 ] || exit 125
+  head -c 16384 -- "$tmp/out" 2>/dev/null
+  exit "$rc"
+)
+# --- end local add-on block
+
 # Read stdin JSON (the hook payload). Tolerate empty/malformed input.
 payload="$(cat 2>/dev/null)"
 
@@ -149,6 +197,17 @@ if [ "$gate" = "write" ]; then
   reason="Blocked: ${tool_name} on ${model}. Top-tier sessions plan and delegate; they do not write artifacts. Spawn a subagent to make this change and pass model: sonnet (or model: haiku if it is purely mechanical). Give it the exact change you want — you have already done the thinking. Delegating does not skip the arts: a feature or multi-file change goes through /smith, and is gated by /poke, /pound (security, identity, auth) and /preen (UI) before /wrap. To override for a one-off, restart with FORGE_ALLOW_INLINE_EDITS=1 set."
 else
   reason="Blocked: Agent spawn with no model parameter on ${model}. A tier binds ONLY via the spawn's model parameter — without it this subagent inherits ${model}, the most expensive tier in the fleet. Triage the task first, then respawn with model set explicitly: model: haiku for mechanical work (grep, inventory, collation, formatting, scanning), model: sonnet for implementation-to-spec (writing code, editing files, running tests). Reserve the top tier for your own synthesis. Exempt without a parameter: subagent_type 'fork' (inherits by design) and agents whose .claude/agents/<name>.md frontmatter already pins a model. To override for a one-off, restart with FORGE_ALLOW_UNTRIAGED_SPAWN=1 set."
+fi
+
+# Local add-on: a rule fired. Called with the gate name ("write" or "spawn")
+# and the original payload on stdin; it stands the block down only by exiting
+# 0 with stdout "allow" once trailing whitespace (spaces, tabs, newlines and
+# CR) is trimmed; leading whitespace or any other text keeps the block.
+if addon_out="$(local_addon tier-guard.local "$gate" "$payload")"; then
+  addon_out="${addon_out%"${addon_out##*[![:space:]]}"}"
+  if [ "$addon_out" = "allow" ]; then
+    exit 0
+  fi
 fi
 
 jq -n --arg reason "$reason" '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":$reason}}' 2>/dev/null

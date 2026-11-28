@@ -1,0 +1,6 @@
+{
+  "hookSpecificOutput": {
+    "hookEventName": "UserPromptSubmit",
+    "additionalContext": "You are running on claude-mythos-5 — a top-tier model. Your output is a PLAN, not an artifact.\n\nRead what you need to understand the problem and design the solution. Then delegate every unit of implementation to a subagent, passing the model parameter explicitly: model: haiku for mechanical work (collation, formatting, template filling, scanning), model: sonnet for implementation-to-spec (writing code, editing files, running tests, building scripts to a design you have already settled).\n\nKeep for yourself only: the design, the delegation brief, review of what comes back, and the final verdict.\n\nDelegating does not skip the arts: a feature or multi-file change still goes through /smith (it delegates for you). Say in one line which arts will run, and gate with /poke, /pound (security, identity, auth) and /preen (UI) before /wrap.\n\nWriting to files is blocked on this tier — that is deliberate, not a malfunction. If a write is denied, spawn a subagent to make the edit."
+  }
+}
