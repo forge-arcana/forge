@@ -923,6 +923,21 @@ else console.log('Tracker has ' + residue.length + ' residue entries (purged/ren
 " 2>/dev/null || echo "(consistency check failed)"
 echo ""
 
+# --- Step 6b: Tool Status (machine tools declared by skills) ---
+# TSV rows from skill-tools.py: kind, skill, bin, spec, state, found. Declaration
+# errors arrive as ERROR rows on stdout (stderr copy dropped here). Never fails the run.
+echo "## Tool Status"
+echo ""
+TOOLS_PY="$FORGE_PATH/core/scripts/skill-tools.py"
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "(tool status skipped: python3 not found)"
+elif [[ ! -f "$TOOLS_PY" ]]; then
+  echo "(tool status skipped: skill-tools.py not found)"
+else
+  python3 -I -B "$TOOLS_PY" status --skills-dir "$FORGE_PATH/core/skills" 2>/dev/null || echo "(tool status failed)"
+fi
+echo ""
+
 # --- Step 7: Combined status ---
 echo "## Membrane Status -- Summary"
 echo ""

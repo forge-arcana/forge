@@ -73,6 +73,8 @@ The cycle uses these classifications to route each row into the PLAN table:
 - `DEPLOYED-DIFFERS` → ↑ OUTGOING section
 - `CONFLICT` / `CONFLICT (no-baseline)` → ⚠ CONFLICTS section
 
+`forge-status.sh` also prints a `## Tool Status` section (TSV from `skill-tools.py status`: machine tools skills declare). `forge-plan.sh` turns missing or wrong-version tools into `tool` rows: install, update, bootstrap and path rows go to ↓ INCOMING; ERROR rows (MALFORMED, CONFLICT) and rejected tool-status lines go to ⚠ CONFLICTS. See SKILL.md Row content rules.
+
 In `--dry` mode the PLAN table is rendered read-only — no selection prompt.
 
 **Protected skills — never absorb outgoing**: `forge`, `purge`. If either appears as `DEPLOYED-DIFFERS`, it is routed to the ⚠ CONFLICTS section with note "protected — reconcile manually."

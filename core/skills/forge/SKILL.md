@@ -62,7 +62,7 @@ Below is the flow for `/forge`, `/forge <path>`, `/forge --dry`, `/forge --dry <
 
 Run `<forge>/core/scripts/forge-status.sh --pull` (or `--fetch` for `--dry`).
 
-This resolves the forge path, syncs the remote (pull in active mode, fetch in dry mode), and produces the full drift report: Skill Drift, Learning Details, Memory Status, Classification Checks.
+This resolves the forge path, syncs the remote (pull in active mode, fetch in dry mode), and produces the full drift report: Skill Drift, Learning Details, Memory Status, Classification Checks, Tool Status.
 
 **Forge path management**: If the resolved forge path differs from the `forge-path:` line in the harness's global rules file (e.g., `~/.claude/CLAUDE.md` for Claude Code, `~/.bob/rules/00-forge.md` or AGENTS.md for Bob), update/add it. `/forge` owns `forge-path:` management. (Skip this write in `--dry` mode.)
 
@@ -126,6 +126,7 @@ Every change row must include a sub-row showing the **essence** of the change:
 - **Learning row** → the `**Learning**:` body + `**Apply when**:` line
 - **Memory row** → the key principle or convention the file encodes
 - **Config row** → the specific rule or setting being merged (always manual — not covered by forge-plan.sh)
+- **Tool row** → ↓ INCOMING, from the Tool Status section (skills declare tools per the protocol's "Skill tool declarations"): `bootstrap mise` (signature-verified, user-local), `install <bin>` (`<spec@version> via mise (for /<skill>)`, one row per spec), `update <bin>` (`<found> → <spec@version>`, one row per spec), `path` (mise shims into the shell profile). Installed tools emit no row. Malformed or conflicting declarations, and any Tool Status line not shaped like a status row, land in ⚠ CONFLICTS.
 
 Use contributor names from `git blame` on forge files, or the Change Details section of `forge-status.sh` output for skills (format: `hash message (Author Name)`). Never assume a default contributor.
 
@@ -182,6 +183,9 @@ For each approved learning row: copy/patch `<forge>/learnings/<file>.md` entry i
 
 ### Memory
 For each approved memory row: copy `<forge>/memory/<file>.md` into `<membrane>/memory/<file>.md`. A `RETIRED` row (file retired in forge) instead moves the membrane copy to `<membrane>/memory/archive/` — never delete.
+
+### Tools
+For approved `tool` rows only, run each as its own command, in order: `python3 <forge>/core/scripts/skill-tools.py bootstrap-mise` (if a bootstrap row is approved), then `skill-tools.py install '<spec@version>' ...` with each approved install/update spec as its own single-quoted argument, and only specs matching `^(npm|aqua|github|ubi|cargo|pipx|go):@?[A-Za-z0-9][A-Za-z0-9._/-]*@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`, then `skill-tools.py path-setup` (if the path row is approved; bash/sh profiles only, zsh is not handled). Never install an unapproved tool; never use sudo. A failed install is reported in the DONE report and the cast continues. Verify by re-running `skill-tools.py status`. Installed tools reach PATH in new shells and sessions only; until then call them as `mise x -- <bin>`.
 
 ### Record baseline
 After all incoming is applied (before starting outgoing), write `<membrane>/.last-cast.json`:

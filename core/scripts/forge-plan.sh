@@ -411,6 +411,95 @@ while IFS='|' read -r _ file desc _; do
   INC+=("$row")
 done < <(printf '%s\n' "$FORGEONLY_BLOCK" | grep '^| ' | awk -F'|' 'NF==4')
 
+# --- Step 6b: tool rows (machine tools declared by skills) ---
+# Source: the "## Tool Status" section, TSV rows (kind skill bin spec state found)
+# from skill-tools.py, read up to the exact "## Membrane Status -- Summary"
+# heading (not the next "## "), so no line inside can end the section early.
+# Rows are accepted by shape only: 6 fields, a known kind, a known state for
+# that kind, and for TOOL a spec/bin/skill matching skill-tools.py's patterns.
+# Any other non-blank line (bar the "(tool status skipped|failed...)" notes)
+# becomes a CONFLICT row; ERROR rows (malformed or conflicting declarations)
+# become CONFLICT rows naming the skill. INCOMING order: bootstrap mise,
+# installs, updates, PATH; installs and updates are one row per spec.
+# INSTALLED tools emit nothing; the PATH row is emitted when OFF-PATH and any
+# TOOL row exists. Output of awk: section<TAB>name<TAB>token<TAB>essence.
+TOOL_SECTION=$(awk '/^## Tool Status$/ {on=1; next} $0 == "## Membrane Status -- Summary" {on=0} on' <<<"$STATUS_OUTPUT")
+while IFS=$'\t' read -r tsec tname ttoken tessence; do
+  [[ -z "$tname" ]] && continue
+  if [[ "$tsec" == "CONF" ]]; then
+    CONF+=("tool${ROWSEP}${tname}${ROWSEP}${ttoken}${ROWSEP}${tessence}")
+  else
+    INC+=("tool${ROWSEP}${tname}${ROWSEP}${ttoken}${ROWSEP}${tessence}")
+  fi
+done < <(printf '%s\n' "$TOOL_SECTION" | LC_ALL=C awk -F'\t' '
+  BEGIN {
+    V = "[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?"
+    SPEC_RE = "^(npm|aqua|github|ubi|cargo|pipx|go):@?[A-Za-z0-9][A-Za-z0-9._/-]*@" V "$"
+    NAME_RE = "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    ESKILL_RE = "^(-|[A-Za-z0-9][A-Za-z0-9._,-]*)$"
+    FOUND_RE = "^(-|\\?|[A-Za-z0-9][A-Za-z0-9._+-]*)$"
+  }
+  function scrub(s) { gsub(/[[:cntrl:]]/, " ", s); return s }
+  function reject(line) {
+    line = scrub(line)
+    if (length(line) > 60) line = substr(line, 1, 60) "..."
+    cn++; conf[cn] = "CONF\ttool status\tREJECTED\ttool status line rejected: " line
+  }
+  function scripts(spec) { return (spec ~ /^(npm|cargo|go|pipx):/) ? " (runs package install scripts)" : "" }
+  function addskill(k, s) {
+    if ((k, s) in sseen) return
+    sseen[k, s] = 1
+    if (k in skills) skills[k] = skills[k] ", /" s; else skills[k] = "/" s
+  }
+  function addbin(k, b) {
+    if ((k, b) in bseen) return
+    bseen[k, b] = 1
+    if (k in bins) bins[k] = bins[k] ", " b; else bins[k] = b
+  }
+  /^[[:space:]]*$/ { next }
+  /^\(tool status (skipped: [^\t]*|failed)\)$/ { next }
+  NF != 6 { reject($0); next }
+  $1 == "MISE" && $2 == "-" && $3 == "mise" && $4 == "-" && ($5 == "INSTALLED" || $5 == "MISSING") && $6 ~ FOUND_RE {
+    if ($5 == "MISSING") mise_missing = 1; next
+  }
+  $1 == "PATH" && $2 == "-" && $3 == "-" && $4 != "" && ($5 == "ON-PATH" || $5 == "OFF-PATH") && $6 == "-" {
+    if ($5 == "OFF-PATH") off_path = 1; next
+  }
+  $1 == "ERROR" && $2 ~ ESKILL_RE && $3 == "-" && $4 == "-" && ($5 == "MALFORMED" || $5 == "CONFLICT") && $6 != "" {
+    cn++; conf[cn] = "CONF\t" $2 "\t" $5 "\ttool declaration: " scrub($6); next
+  }
+  $1 == "TOOL" && $2 ~ NAME_RE && $3 ~ NAME_RE && $4 ~ SPEC_RE && $6 ~ FOUND_RE \
+      && ($5 == "INSTALLED" || $5 == "MISSING" || $5 == "WRONG-VERSION") {
+    any_tool = 1
+    if ($5 == "INSTALLED") next
+    need = 1
+    k = $4
+    if ($5 == "MISSING") {
+      if (!(k in mseen)) { mseen[k] = 1; morder[++mn] = k }
+      if ($6 == "unmanaged-on-path") unmanaged[k] = 1
+    } else {
+      if (!(k in wseen)) { wseen[k] = 1; worder[++wn] = k; wfound[k] = $6 }
+    }
+    addskill(k, $2); addbin(k, $3)
+    next
+  }
+  { reject($0) }
+  END {
+    if (mise_missing && need) printf "INC\tbootstrap mise\tNEW\tsignature-verified, user-local\n"
+    for (i = 1; i <= mn; i++) {
+      k = morder[i]
+      note = (k in unmanaged) ? "; shadows an unmanaged copy already on PATH" : ""
+      printf "INC\tinstall %s\tMISSING\t%s via mise (for %s)%s%s\n", bins[k], k, skills[k], scripts(k), note
+    }
+    for (i = 1; i <= wn; i++) {
+      k = worder[i]
+      printf "INC\tupdate %s\tWRONG-VERSION\t%s → %s via mise (for %s)%s\n", bins[k], wfound[k], k, skills[k], scripts(k)
+    }
+    if (off_path && any_tool) printf "INC\tpath\tOFF-PATH\tadd mise shims to shell profile\n"
+    for (i = 1; i <= cn; i++) print conf[i]
+  }
+')
+
 # --- Step 7: render ---
 TOTAL=$(( ${#INC[@]} + ${#OUT[@]} + ${#CONF[@]} ))
 
@@ -460,7 +549,7 @@ fi
 echo "  [a]ll  [N] toggle  [v N] view  [ENTER] apply  [q]uit"
 
 # --- Step 8: footnotes for mechanically-skipped-but-not-silent cases ---
-AMBIGUOUS_TITLES=$(printf '%s\n' "$LEARNING_SECTION" | grep '^| ' | awk -F'|' '
+AMBIGUOUS_TITLES=$(printf '%s\n' "$LEARNING_SECTION" | { grep '^| ' || true; } | awk -F'|' '
   NF==6 {
     file=$2; status=$5
     gsub(/^[ \t]+|[ \t]+$/,"",file); gsub(/^[ \t]+|[ \t]+$/,"",status)
