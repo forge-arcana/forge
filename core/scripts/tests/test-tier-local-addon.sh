@@ -329,6 +329,23 @@ case "$(cast --verify-hooks)" in *"| tier-routing.sh | WRITABLE |"*) ok ;; *) ba
 cast --hooks >/dev/null
 eq "cast --hooks repairs the mode" "$(stat -c %a "$CM/hooks/tier-routing.sh")" 755
 cast --verify-hooks >/dev/null; eq "cast --verify-hooks clean after repair" "$?" 0
+# a directory where a hook belongs fails the deploy (install -T), and nothing lands inside it
+rm "$CM/hooks/tier-guard.sh"; mkdir "$CM/hooks/tier-guard.sh"
+out="$(cast --hooks)"; rc=$?
+[ "$rc" -ne 0 ] && ok || bad "cast --hooks succeeded with a directory at a hook's destination"
+case "$out" in *tier-guard.sh*) ok ;; *) bad "cast --hooks: output does not name tier-guard.sh" ;; esac
+eq "cast --hooks: nothing was installed inside the directory" "$(ls -A "$CM/hooks/tier-guard.sh" | wc -l)" 0
+case "$out" in *"Hooks deploy complete"*) bad "cast --hooks printed the success footer with a directory at a hook's destination" ;; *) ok ;; esac
+rmdir "$CM/hooks/tier-guard.sh"; cast --hooks >/dev/null
+[ -f "$CM/hooks/tier-guard.sh" ] && cmp -s "$FORGE/core/hooks/tier-guard.sh" "$CM/hooks/tier-guard.sh" && ok || bad "cast --hooks: tier-guard.sh not redeployed with the source content"
+eq "cast --hooks: the hook deploys again once the directory is gone" "$(stat -c %a "$CM/hooks/tier-guard.sh" 2>/dev/null)" 755
+# a symlink to a directory at the destination: the target directory stays empty
+rm -rf "$CM/hooks/tier-guard.sh"; mkdir "$C/linkdir"; ln -s "$C/linkdir" "$CM/hooks/tier-guard.sh"
+out="$(cast --hooks)"; rc=$?
+eq "cast --hooks: a symlink to a directory receives nothing inside the target" "$(ls -A "$C/linkdir" | wc -l)" 0
+if [ "$rc" -ne 0 ] || { [ -f "$CM/hooks/tier-guard.sh" ] && [ ! -L "$CM/hooks/tier-guard.sh" ]; }; then ok; else bad "cast --hooks: symlink-to-directory destination neither failed nor was replaced by a regular file"; fi
+rm -f "$CM/hooks/tier-guard.sh"; rmdir "$C/linkdir"; cast --hooks >/dev/null
+[ -f "$CM/hooks/tier-guard.sh" ] && [ ! -L "$CM/hooks/tier-guard.sh" ] && cmp -s "$FORGE/core/hooks/tier-guard.sh" "$CM/hooks/tier-guard.sh" && ok || bad "cast --hooks: not restored after the symlink case"
 
 # === bash -n ===============================================================
 bash -n "$ROUTE" && ok || bad "bash -n tier-routing.sh"

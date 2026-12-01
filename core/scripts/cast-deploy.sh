@@ -520,7 +520,8 @@ deploy_hooks() {
     dest="$MEMBRANE_HOOKS/$base"
     # Fixed 755, never the source's mode: a group-writable forge checkout must
     # not make the deployed hook (which runs on every prompt) group-writable.
-    install -m 755 "$f" "$dest"
+    # -T: a directory at the destination fails the deploy instead of receiving the file inside it.
+    install -T -m 755 "$f" "$dest"
     echo "| $base | DEPLOYED | $(stat -c %s "$f") bytes, mode $(stat -c %a "$dest") |"
   done
   if [[ "$any" -eq 0 ]]; then
