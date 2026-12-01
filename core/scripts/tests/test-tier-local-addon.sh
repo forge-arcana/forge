@@ -347,6 +347,132 @@ if [ "$rc" -ne 0 ] || { [ -f "$CM/hooks/tier-guard.sh" ] && [ ! -L "$CM/hooks/ti
 rm -f "$CM/hooks/tier-guard.sh"; rmdir "$C/linkdir"; cast --hooks >/dev/null
 [ -f "$CM/hooks/tier-guard.sh" ] && [ ! -L "$CM/hooks/tier-guard.sh" ] && cmp -s "$FORGE/core/hooks/tier-guard.sh" "$CM/hooks/tier-guard.sh" && ok || bad "cast --hooks: not restored after the symlink case"
 
+# === hooks folder mode; wiring and strip failures ===========================
+SJ="$CM/settings.json"; HD="$CM/hooks"
+# no group/world write bits on a path (the check itself is not the code under test)
+nogw() { [ $(( 8#$(stat -L -c %a "$1") & 8#022 )) -eq 0 ]; }
+[ -d "$HD" ] && ok || bad "precondition: hooks folder exists"
+for m in 775 757; do
+  chmod "$m" "$HD"
+  out="$(cast --verify-hooks)"; rc=$?
+  [ "$rc" -ne 0 ] && ok || bad "cast --verify-hooks passed a $m hooks folder"
+  case "$out" in *"| hooks | WRITABLE |"*) ok ;; *) bad "cast --verify-hooks: no folder WRITABLE row for a $m folder" ;; esac
+  out="$(cast --hooks)"; rc=$?
+  eq "cast --hooks exits 0 on a $m folder" "$rc" 0
+  nogw "$HD" && ok || bad "cast --hooks left the $m hooks folder group/world-writable"
+  case "$out" in *"| hooks | CHMOD |"*) ok ;; *) bad "cast --hooks: no CHMOD row for a $m folder" ;; esac
+  eq "cast --hooks: a $m folder becomes exactly 755" "$(stat -c %a "$HD")" 755
+  case "$out" in *"Hooks deploy FAILED"*) bad "cast --hooks printed FAILED on a clean run" ;; *) ok ;; esac
+  c1="$(printf '%s\n' "$out" | grep -n -m1 '^| hooks | CHMOD |' | cut -d: -f1)"
+  d1="$(printf '%s\n' "$out" | grep -n -m1 '| DEPLOYED |' | cut -d: -f1)"
+  [ -n "$c1" ] && [ -n "$d1" ] && [ "$c1" -lt "$d1" ] && ok || bad "cast --hooks: CHMOD row not before the first DEPLOYED row ($c1 / $d1)"
+  cast --verify-hooks >/dev/null; eq "cast --verify-hooks clean after $m folder repair" "$?" 0
+done
+# chmod that fails only for go-w, and chmod that reports success and does nothing: hooks are not deployed
+REALCHMOD="$(command -v chmod)"
+mkdir -p "$C/shim-fail" "$C/shim-noop"
+printf '#!/bin/sh\ncase "$*" in *go-w*) exit 1 ;; esac\nexec %s "$@"\n' "$REALCHMOD" >"$C/shim-fail/chmod"
+printf '#!/bin/sh\nexit 0\n' >"$C/shim-noop/chmod"
+"$REALCHMOD" 755 "$C/shim-fail/chmod" "$C/shim-noop/chmod"
+for s in shim-fail shim-noop; do
+  chmod 775 "$HD"; rm -f "$HD/pass-start.sh"
+  [ "$(stat -c %a "$HD")" = 775 ] && [ ! -e "$HD/pass-start.sh" ] && ok || bad "precondition ($s): 775 folder, body missing"
+  out="$(PATH="$C/$s:$PATH" cast --hooks)"; rc=$?
+  [ "$rc" -ne 0 ] && ok || bad "cast --hooks exited 0 with $s and a 775 folder"
+  case "$out" in *"| hooks | ERROR |"*) ok ;; *) bad "cast --hooks ($s): no hooks ERROR row" ;; esac
+  case "$out" in *"| hooks | CHMOD |"*) bad "cast --hooks ($s): printed a CHMOD row though the folder stayed writable" ;; *) ok ;; esac
+  [ ! -e "$HD/pass-start.sh" ] && ok || bad "cast --hooks ($s): installed a body into a writable folder"
+  case "$out" in *"Hooks deploy complete"*) bad "cast --hooks ($s): printed the success footer" ;; *) ok ;; esac
+done
+chmod 755 "$HD"; cast --hooks >/dev/null
+# chmod go-w that changes the mode but exits 1: the re-check passes, so the deploy goes ahead
+printf '#!/bin/sh\ncase "$*" in *go-w*) %s "$@"; exit 1 ;; esac\nexec %s "$@"\n' "$REALCHMOD" "$REALCHMOD" >"$C/shim-fail/chmod"
+chmod 775 "$HD"
+[ "$(stat -c %a "$HD")" = 775 ] && ok || bad "precondition (exit-1 shim): 775 folder"
+out="$(PATH="$C/shim-fail:$PATH" cast --hooks)"; rc=$?
+eq "cast --hooks exits 0 when chmod fixed the mode but exited 1" "$rc" 0
+case "$out" in *"| hooks | CHMOD |"*) ok ;; *) bad "cast --hooks (exit-1 shim): no CHMOD row" ;; esac
+eq "cast --hooks (exit-1 shim): folder is 755" "$(stat -c %a "$HD")" 755
+# a missing folder: umask 077 keeps 700, umask 002 gives 755 (never group-writable), no CHMOD row;
+# verify has no folder row for it; a missing parent is not group-writable either
+rm -rf "$HD"
+[ ! -d "$HD" ] && ok || bad "precondition: hooks folder removed"
+case "$(cast --verify-hooks)" in *"| hooks | WRITABLE |"*) bad "cast --verify-hooks: folder row for a missing folder" ;; *) ok ;; esac
+out="$(umask 077; cast --hooks)"; rc=$?
+eq "cast --hooks creates a missing folder under umask 077 (exit)" "$rc" 0
+eq "cast --hooks: a created folder is 700 under umask 077" "$(stat -c %a "$HD")" 700
+rm -rf "$HD"
+out="$(umask 002; env HOME="$C/home" FORGE_MEMBRANE="$C/np/mem" FORGE_AGENTS_DIR="$C/home/.agents" FORGE_AGENTS_RULES_FILE="$C/home/.agents/AGENTS.md" FORGE_PATH="$FORGE" bash "$CAST" --hooks 2>&1)"; rc=$?
+eq "cast --hooks with a missing parent (exit)" "$rc" 0
+[ -d "$C/np/mem/hooks" ] && ok || bad "cast --hooks did not create a missing parent and hooks folder"
+nogw "$C/np" && nogw "$C/np/mem" && nogw "$C/np/mem/hooks" && ok || bad "cast --hooks created a group-writable folder under umask 002"
+out="$(umask 002; cast --hooks)"; rc=$?
+eq "cast --hooks creates a missing folder (exit)" "$rc" 0
+[ -d "$HD" ] && ok || bad "cast --hooks did not create the hooks folder"
+eq "cast --hooks: a created folder is 755 under umask 002" "$(stat -c %a "$HD")" 755
+case "$out" in *"| hooks | CHMOD |"*) bad "cast --hooks: CHMOD row for a folder it created" ;; *) ok ;; esac
+chmod 700 "$HD"; cast --hooks >/dev/null
+eq "cast --hooks leaves a 700 hooks folder at 700" "$(stat -c %a "$HD")" 700
+cast --verify-hooks >/dev/null; eq "cast --verify-hooks clean on a 700 folder" "$?" 0
+chmod 755 "$HD"
+# a symlinked hooks folder whose target is 775
+mv "$HD" "$C/realhooks"; ln -s "$C/realhooks" "$HD"; chmod 775 "$C/realhooks"
+[ -L "$HD" ] && [ "$(stat -c %a "$C/realhooks")" = 775 ] && ok || bad "precondition: symlinked hooks folder with a 775 target"
+out="$(cast --verify-hooks)"; rc=$?
+[ "$rc" -ne 0 ] && ok || bad "cast --verify-hooks passed a symlinked 775 hooks folder"
+case "$out" in *"| hooks | WRITABLE |"*) ok ;; *) bad "cast --verify-hooks: no folder WRITABLE row for a symlinked 775 folder" ;; esac
+case "$out" in *"| hooks | WRITABLE | folder "*"is mode 775 "*) ok ;; *) bad "cast --verify-hooks: the symlinked folder's row does not show the target's mode 775" ;; esac
+out="$(cast --hooks)"; rc=$?
+eq "cast --hooks exits 0 on a symlinked 775 folder" "$rc" 0
+nogw "$HD" && ok || bad "cast --hooks left the symlinked hooks folder target group/world-writable"
+[ -L "$HD" ] && ok || bad "cast --hooks replaced the hooks folder symlink"
+cast --verify-hooks >/dev/null; eq "cast --verify-hooks clean after symlinked folder repair" "$?" 0
+# a symlinked folder whose target is already 755 gets no CHMOD row
+[ -L "$HD" ] && [ "$(stat -L -c %a "$HD")" = 755 ] && ok || bad "precondition: symlinked folder repaired to 755"
+case "$(cast --hooks)" in *"| hooks | CHMOD |"*) bad "cast --hooks: CHMOD row for a symlinked 755 folder" ;; *) ok ;; esac
+rm "$HD"; mv "$C/realhooks" "$HD"; chmod 755 "$HD"
+# wiring: settings.json that makes every row fail
+printf '{"hooks":[]}\n' >"$SJ"
+out="$(cast --hooks)"; rc=$?
+[ "$rc" -ne 0 ] && ok || bad "cast --hooks exited 0 when jq wiring failed"
+case "$out" in *"jq wiring failed"*) ok ;; *) bad "cast --hooks: no wiring ERROR row for hooks:[]" ;; esac
+case "$out" in *"Hooks deploy complete"*) bad "cast --hooks printed the success footer after a wiring failure" ;; *) ok ;; esac
+case "$out" in *"Hooks deploy FAILED"*) ok ;; *) bad "cast --hooks: no FAILED line after a total wiring failure" ;; esac
+# only one row fails (.hooks.Stop is a string): the others are still wired.
+# This case depends on the FORGE_HOOK_WIRING order: pass-stop.sh (Stop) must sit between rows that wire.
+printf '{"hooks":{"Stop":"x"}}\n' >"$SJ"
+out="$(cast --hooks)"; rc=$?
+[ "$rc" -ne 0 ] && ok || bad "cast --hooks exited 0 when one wiring row failed"
+case "$out" in *"| pass-stop.sh | ERROR |"*) ok ;; *) bad "cast --hooks: no ERROR row for pass-stop.sh" ;; esac
+case "$out" in *"| tier-routing.sh | WIRED |"*) ok ;; *) bad "cast --hooks: tier-routing.sh not wired after pass-stop.sh failed" ;; esac
+case "$out" in *"| pass-start.sh | WIRED |"*) ok ;; *) bad "cast --hooks: pass-start.sh (after the failing row) not wired" ;; esac
+case "$out" in *"Hooks deploy complete"*) bad "cast --hooks printed the success footer after a partial wiring failure" ;; *) ok ;; esac
+case "$out" in *"Hooks deploy FAILED"*) ok ;; *) bad "cast --hooks: no FAILED line after a partial wiring failure" ;; esac
+[ "$(jq -r '.hooks.UserPromptSubmit | length' "$SJ" 2>/dev/null)" = 1 ] && ok || bad "settings.json has no UserPromptSubmit entry after the partial failure"
+# strip failure: the malformed entry survives, the other rows are still wired, retired bodies kept, FAILED, no footer
+printf '{"hooks":{"Stop":[1]}}\n' >"$SJ"
+printf '#!/bin/sh\n' >"$HD/handoff-stop.sh"
+[ -f "$HD/handoff-stop.sh" ] && ok || bad "precondition: retired body present"
+out="$(cast --hooks)"; rc=$?
+[ "$rc" -ne 0 ] && ok || bad "cast --hooks exited 0 when the jq strip failed"
+case "$out" in *"jq strip failed"*) ok ;; *) bad "cast --hooks: no strip ERROR row" ;; esac
+case "$out" in *"Hooks deploy complete"*) bad "cast --hooks printed the success footer after a strip failure" ;; *) ok ;; esac
+case "$out" in *"Hooks deploy FAILED"*) ok ;; *) bad "cast --hooks: no FAILED line after a strip failure" ;; esac
+case "$out" in *"| tier-routing.sh | WIRED |"*) ok ;; *) bad "cast --hooks: other rows not wired after a strip failure" ;; esac
+[ "$(jq -c '.hooks.Stop' "$SJ" 2>/dev/null)" = "[1]" ] && ok || bad "strip failure: the malformed Stop entry did not survive"
+[ "$(jq -r '.hooks.UserPromptSubmit | length' "$SJ" 2>/dev/null)" = 1 ] && ok || bad "strip failure: settings.json has no UserPromptSubmit entry"
+[ -f "$HD/handoff-stop.sh" ] && ok || bad "strip failure removed the retired body"
+# strip fails alone (the bad entry is under an event forge does not wire): every row wires, the run still fails
+printf '{"hooks":{"Other":[1]}}\n' >"$SJ"
+out="$(cast --hooks)"; rc=$?
+[ "$rc" -ne 0 ] && ok || bad "cast --hooks exited 0 when only the jq strip failed"
+case "$out" in *"jq strip failed"*) ok ;; *) bad "cast --hooks: no strip ERROR row (strip alone)" ;; esac
+case "$out" in *"jq wiring failed"*) bad "cast --hooks: a wiring row failed in the strip-alone case" ;; *) ok ;; esac
+case "$out" in *"Hooks deploy FAILED"*) ok ;; *) bad "cast --hooks: no FAILED line after a strip failure alone" ;; esac
+case "$out" in *"Hooks deploy complete"*) bad "cast --hooks printed the success footer after a strip failure alone" ;; *) ok ;; esac
+[ -f "$HD/handoff-stop.sh" ] && ok || bad "strip failure alone removed the retired body"
+rm -f "$HD/handoff-stop.sh"; printf '{}\n' >"$SJ"; cast --hooks >/dev/null
+
 # === bash -n ===============================================================
 bash -n "$ROUTE" && ok || bad "bash -n tier-routing.sh"
 bash -n "$GUARD" && ok || bad "bash -n tier-guard.sh"

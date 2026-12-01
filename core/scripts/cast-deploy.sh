@@ -430,7 +430,7 @@ wire_hooks() {
   if [[ ! -f "$MEMBRANE_SETTINGS_FILE.pre-forge-hooks.bak" ]]; then
     cp "$MEMBRANE_SETTINGS_FILE" "$MEMBRANE_SETTINGS_FILE.pre-forge-hooks.bak"
   fi
-  local row tmp name ev retired_json retired_msgs=""
+  local row tmp name ev retired_json retired_msgs="" wire_failed=0
   # Strip retired hook entries from every event before (re)wiring. Only the
   # retired hooks[] items are dropped; an entry left with no hooks is dropped;
   # an event array is dropped only if this removal emptied it (pre-existing
@@ -464,6 +464,7 @@ wire_hooks() {
   else
     rm -f "$tmp"
     echo "| retired hooks | ERROR | jq strip failed — settings.json left unchanged |"
+    wire_failed=1
   fi
   for row in "${FORGE_HOOK_WIRING[@]}"; do
     _wiring_parts "$row"
@@ -484,10 +485,15 @@ wire_hooks() {
       echo "| $_w_base | WIRED | $_w_event matcher='${_w_matcher:-<all>}' |"
     else
       rm -f "$tmp"
-      echo "| $_w_base | ERROR | jq wiring failed — settings.json left unchanged |"
+      echo "| $_w_base | ERROR | jq wiring failed: could not update .hooks.$_w_event (entry shape, or settings.json not writable) — left unchanged by this row |"
+      wire_failed=1
     fi
   done
-  return 0
+  if [[ "$wire_failed" -ne 0 ]]; then
+    echo ""
+    echo "**Hooks deploy FAILED — bodies installed, wiring or retired-entry removal incomplete; retired bodies kept. Check settings.json and its permissions, then rerun --hooks**"
+  fi
+  return "$wire_failed"
 }
 # Unlink retired hook bodies (see FORGE_HOOK_RETIRED). Runs AFTER wire_hooks has
 # stripped their settings.json entries, so nothing is wired to a missing file.
@@ -510,7 +516,16 @@ deploy_hooks() {
     echo "| hooks | SKIP | $FORGE_HOOKS not found |"
     return 0
   fi
-  mkdir -p "$MEMBRANE_HOOKS"
+  (umask go-w; mkdir -p -- "$MEMBRANE_HOOKS")
+  # Whoever can write the folder can replace a 755 body by rename: close it (a safe mode is left alone).
+  if ! _hook_mode_safe "$MEMBRANE_HOOKS" -L; then
+    chmod go-w -- "$MEMBRANE_HOOKS" || true
+    if ! _hook_mode_safe "$MEMBRANE_HOOKS" -L; then
+      echo "| hooks | ERROR | $MEMBRANE_HOOKS could not be confirmed safe (group- or world-writable, or its mode could not be read or changed) — hooks not deployed |"
+      return 1
+    fi
+    echo "| hooks | CHMOD | $MEMBRANE_HOOKS was group- or world-writable; removed go-w; check any files there that forge did not put there |"
+  fi
   local any=0
   for f in "$FORGE_HOOKS"/*.sh; do
     [[ -f "$f" ]] || continue
@@ -537,9 +552,10 @@ deploy_hooks() {
 }
 
 # True when a deployed hook body is neither group- nor world-writable.
+# Optional 2nd arg -L follows a symlink (used for the hooks folder, not bodies).
 _hook_mode_safe() {
   local mode
-  mode=$(stat -c %a -- "$1" 2>/dev/null) || return 1
+  mode=$(stat ${2-} -c %a -- "$1" 2>/dev/null) || return 1
   [[ "$mode" =~ ^[0-7]+$ ]] || return 1
   (( (8#$mode & 8#022) == 0 ))
 }
@@ -551,6 +567,12 @@ verify_hooks() {
   if [[ ! -d "$FORGE_HOOKS" ]]; then
     echo "| hooks | SKIP | $FORGE_HOOKS not found |"
     return 0
+  fi
+  if [[ -d "$MEMBRANE_HOOKS" ]] && ! _hook_mode_safe "$MEMBRANE_HOOKS" -L; then
+    local hm
+    hm=$(stat -L -c %a -- "$MEMBRANE_HOOKS" 2>/dev/null) || true
+    echo "| hooks | WRITABLE | folder $MEMBRANE_HOOKS is mode ${hm:-unreadable} — not confirmed safe from group or world write — run cast-deploy.sh --hooks, or fix the owner |"
+    errors=$((errors + 1))
   fi
   for f in "$FORGE_HOOKS"/*.sh; do
     [[ -f "$f" ]] || continue

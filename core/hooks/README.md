@@ -328,10 +328,12 @@ The transcript check (`test-pass-quiet.sh`), the start hook's status-block instr
 ## Install
 
 `cast-deploy.sh --hooks` copies every script verbatim into `<membrane>/hooks/`
-(creating the directory if missing), preserves the executable bit, and wires
-them into `settings.json` (see below). `cast-deploy.sh --verify-hooks` checks
-both halves — bodies *and* registration — and exits non-zero if either is
-wrong.
+(creating the directory if missing), installs each body as mode 755, and wires
+them into `settings.json` (see below). `cast-deploy.sh --hooks` also removes
+group and world write from the hooks folder, or stops before installing
+anything if it cannot, which an add-on stored there needs (with the right
+owner), and fails when wiring fails. `cast-deploy.sh --verify-hooks` checks the
+folder mode, bodies and registration, and exits non-zero if any is wrong.
 
 ## settings.json wiring is forge-managed (narrowly)
 
