@@ -24,11 +24,11 @@
 #   cast-deploy.sh --verify-scripts                   verify runtime scripts match forge
 #   cast-deploy.sh --rules                            deploy forge core/rules → full block in $AGENTS_DIR/AGENTS.md + @-import pointer block in $MEMBRANE/CLAUDE.md
 #   cast-deploy.sh --verify-rules                     verify both blocks (AGENTS.md full rules, CLAUDE.md import pointer)
-#   cast-deploy.sh --hooks                            deploy forge core/hooks/*.sh → membrane hooks/ (+ wire forge's own entries into settings.json)
-#   cast-deploy.sh --verify-hooks                     verify membrane hook bodies match forge core/hooks
+#   cast-deploy.sh --hooks                            deploy forge core/hooks/*.sh → membrane hooks/ (+ wire forge's own entries into settings.json); non-zero on any ERROR row
+#   cast-deploy.sh --verify-hooks                     verify membrane hook bodies match forge core/hooks; non-zero on any issue row
 #   cast-deploy.sh --retire-skills                    remove retired skills (FORGE_SKILL_RETIRED) from both stores, only when unmodified
 #   cast-deploy.sh --list-retired-skills              print the retired skill names, one per line
-#   cast-deploy.sh --settings                         apply forge settings defaults to membrane settings.json (SET-IF-ABSENT)
+#   cast-deploy.sh --settings                         apply forge settings defaults to membrane settings.json (SET-IF-ABSENT); non-zero on any ERROR row
 #   cast-deploy.sh --verify-settings                  verify forge settings defaults are present in membrane settings.json
 #   cast-deploy.sh --bootstrap                        create dirs + symlinks (no skill deploy)
 #
@@ -327,7 +327,8 @@ verify_rules() {
 #     _retired_jq_defs): a whitespace token, quotes stripped, whose last path
 #     component EXACTLY equals the filename — no regex, so a hand-written
 #     "/opt/x/bypass-stop.sh" is never mistaken for pass-stop.sh. Retired
-#     names are matched the same way.
+#     names are stripped the same way, but the check before a body is unlinked
+#     (and verify's retired rows) uses the wider names_body, which only refuses.
 #     Permissions, env, model,
 #     statusline and any hand-written hooks are read and re-emitted verbatim.
 #     Remove-then-append makes it idempotent AND self-healing: a stale matcher
@@ -358,8 +359,9 @@ FORGE_HOOK_WIRING=(
 # old body and bash reads scripts incrementally; unlinking keeps the open inode
 # alive until that job exits. The settings-stripping stays so a stale entry on
 # a machine that never cast the previous release is still removed. verify
-# reports a body still on disk as a RETIRED-BODY warning (non-fatal: the next
-# --hooks removes it) and a body still wired as RETIRED-WIRED (an error).
+# reports a body still on disk as a RETIRED-BODY warning (non-fatal; the next
+# --hooks removes it only when nothing under .hooks names it) and a body still
+# wired as RETIRED-WIRED (an error).
 FORGE_HOOK_RETIRED=(handoff-stop.sh handoff-start.sh)
 
 # Skills forge used to ship and no longer does. The cast removes a retired skill
@@ -375,13 +377,25 @@ FORGE_SKILL_RETIRED=(
   "handoff|SKILL.md:8b7907dd2aa24e41213c4b9a3b1464a70938d20dc955139cc21eb68933395957|handoff.sh:78769c4868df1912074c7cfbdbf88880ee6dade91e109acb891a435c17426c19"
 )
 
-# jq helpers shared by wire_hooks and verify_hooks. A command references a
-# retired body when any whitespace-separated token (quotes stripped) has a
-# final path component EXACTLY equal to the name — no regex, so a hand-written
-# "/opt/x/my-handoff-stop.sh.bak-runner" is not a match.
+# jq helpers shared by wire_hooks and verify_hooks. refs_name (strip, per-row
+# wiring, first query): a command references a body when any whitespace-separated
+# token (quotes stripped) has a final path component EXACTLY equal to the name —
+# no regex, so a hand-written "/opt/x/my-handoff-stop.sh.bak-runner" is not a
+# match. names_body and body_refs (the refuse check, verify's retired rows) are
+# wider, below.
 _retired_jq_defs='
   def refs_name($n): (if type == "string" then . else "" end) | [splits("[[:space:]]+") | gsub("[\"'"'"']"; "") | split("/") | last] | any(. == $n);
   def refs_any($ns): . as $c | any($ns[]; . as $n | $c | refs_name($n));
+  # Refuse-only, wider than refs_name: a shell line can run a body behind ; | & < > ( ) ` $ { } = ,
+  # or whitespace, so split on those too. Backslashes and quotes are removed, not split on, so
+  # "handoff-stop\.sh" still reads as the name. NUL is turned into a space first (it ends a C string).
+  def names_body($n): if type == "string"
+    then (explode | map(if . == 0 then 32 else . end) | implode
+          | gsub("[\\\\\"'"'"']"; "")
+          | [splits("[[:space:];|&<>()`${}=,]+") | split("/") | last] | any(. == $n))
+    else false end;
+  # Any string at any depth under a .command or .args key of any object in the input.
+  def body_refs($n): [.. | objects | (.command, .args) | .. | strings] | any(names_body($n));
 '
 
 # The forge-managed settings defaults. One row per key:
@@ -405,6 +419,13 @@ _keep_settings_mode() {
   return 0
 }
 
+# True only when settings.json holds exactly one JSON value and it is an object.
+# Every managed read or write is gated on this: `jq -e .` alone passes `[]`, a
+# string, or several documents, and the merges below only make sense on one object.
+_settings_is_one_object() {
+  jq -es 'length == 1 and (.[0] | type) == "object"' "$MEMBRANE_SETTINGS_FILE" >/dev/null 2>&1
+}
+
 # Split a FORGE_HOOK_WIRING row into base/event/matcher (matcher may contain |).
 _wiring_parts() {
   local row="$1"
@@ -415,38 +436,73 @@ _wiring_parts() {
   return 0   # must end truthy: the script runs under `set -e`
 }
 
+# Set to 1 only when wire_hooks reaches its end with every row done and no retired
+# entry left wired; unlink_retired_hooks removes bodies only on it. Reset at wire_hooks'
+# start, so a skipped or aborted wire can never leave a stale 1 behind.
+_hooks_wired_clean=0
+
 # Wire forge's hook entries into the membrane settings.json. Idempotent.
+# Every step that writes settings.json or decides whether it is safe checks its own status and
+# returns 1 (or sets wire_failed): it may run where errexit is off (called in an if, or -e unset).
 wire_hooks() {
+  _hooks_wired_clean=0
   if ! command -v jq >/dev/null 2>&1; then
     echo "| settings.json | SKIP | jq not found — cannot wire, add entries by hand (see core/hooks/README.md) |"
     return 1
   fi
-  [[ -f "$MEMBRANE_SETTINGS_FILE" ]] || echo '{}' > "$MEMBRANE_SETTINGS_FILE"
-  if ! jq -e . "$MEMBRANE_SETTINGS_FILE" >/dev/null 2>&1; then
-    echo "| settings.json | ERROR | not valid JSON — refusing to touch it |"
+  # The retired names as a JSON array, built in bash before anything is written: every name must
+  # be non-empty and match [A-Za-z0-9._-]+ (so it needs no JSON escaping and cannot be cut short
+  # or garbled by a tool), else nothing is changed. An empty FORGE_HOOK_RETIRED is legitimate and
+  # skips every retired step; it must never reach jq, where it would become [""] and match any
+  # path that ends in a slash.
+  local retired_json="[]" have_retired=0 rname
+  if [[ "${#FORGE_HOOK_RETIRED[@]}" -gt 0 ]]; then
+    have_retired=1
+    retired_json="["
+    for rname in "${FORGE_HOOK_RETIRED[@]}"; do
+      if [[ ! "$rname" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        echo "| retired hooks | ERROR | could not build the list of retired hooks — nothing changed |"
+        return 1
+      fi
+      if [[ "$retired_json" != "[" ]]; then retired_json+=","; fi
+      retired_json+="\"$rname\""
+    done
+    retired_json+="]"
+  fi
+  if [[ ! -f "$MEMBRANE_SETTINGS_FILE" ]] && ! echo '{}' > "$MEMBRANE_SETTINGS_FILE"; then
+    echo "| settings.json | ERROR | could not create it — nothing wired |"
+    return 1
+  fi
+  if ! _settings_is_one_object; then
+    echo "| settings.json | ERROR | not valid JSON, or not a single JSON object — refusing to touch it |"
     return 1
   fi
   # One-time backup before the first managed write.
-  if [[ ! -f "$MEMBRANE_SETTINGS_FILE.pre-forge-hooks.bak" ]]; then
-    cp "$MEMBRANE_SETTINGS_FILE" "$MEMBRANE_SETTINGS_FILE.pre-forge-hooks.bak"
+  if [[ ! -f "$MEMBRANE_SETTINGS_FILE.pre-forge-hooks.bak" ]] \
+     && ! cp "$MEMBRANE_SETTINGS_FILE" "$MEMBRANE_SETTINGS_FILE.pre-forge-hooks.bak"; then
+    echo "| settings.json | ERROR | could not write the one-time backup — settings.json left unchanged |"
+    return 1
   fi
-  local row tmp name ev retired_json retired_msgs="" wire_failed=0
+  local row tmp name ev wire_failed=0 i
+  # The entries the strip is about to remove, as data: parallel arrays of name and
+  # JSON-encoded event (an event key may hold a newline or NUL). Printed only after
+  # the check below shows each is gone.
+  local -a rm_names=() rm_evs=()
   # Strip retired hook entries from every event before (re)wiring. Only the
   # retired hooks[] items are dropped; an entry left with no hooks is dropped;
   # an event array is dropped only if this removal emptied it (pre-existing
   # empty arrays and every other key are re-emitted verbatim).
-  retired_json=$(printf '%s\n' "${FORGE_HOOK_RETIRED[@]}" | jq -R . | jq -sc .)
   for name in "${FORGE_HOOK_RETIRED[@]}"; do
     while IFS= read -r ev; do
-      [[ -n "$ev" ]] && retired_msgs+="| $name | RETIRED | entry removed from $ev |"$'\n'
+      if [[ -n "$ev" ]]; then rm_names+=("$name"); rm_evs+=("$ev"); fi
     done < <(jq -r --arg n "$name" "$_retired_jq_defs"'
       (.hooks // {}) | if type == "object" then to_entries[] else empty end
       | select((.value | type) == "array")
       | select([.value[]?.hooks[]?.command] | any(refs_name($n)))
-      | .key' "$MEMBRANE_SETTINGS_FILE" 2>/dev/null)
+      | .key | tojson' "$MEMBRANE_SETTINGS_FILE" 2>/dev/null)
   done
   tmp="$MEMBRANE_SETTINGS_FILE.tmp.$$"
-  if jq --argjson ns "$retired_json" "$_retired_jq_defs"'
+  if [[ "$have_retired" -eq 1 ]] && ! { jq --argjson ns "$retired_json" "$_retired_jq_defs"'
     if (.hooks | type) == "object" then
       .hooks |= reduce keys_unsorted[] as $k (.;
         if (.[$k] | type) == "array" and (.[$k] | length) > 0 then
@@ -459,9 +515,7 @@ wire_hooks() {
         else . end)
     else . end
   ' "$MEMBRANE_SETTINGS_FILE" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]] \
-     && _keep_settings_mode "$tmp" && mv "$tmp" "$MEMBRANE_SETTINGS_FILE"; then
-    printf '%s' "$retired_msgs"
-  else
+     && _keep_settings_mode "$tmp" && mv "$tmp" "$MEMBRANE_SETTINGS_FILE"; }; then
     rm -f "$tmp"
     echo "| retired hooks | ERROR | jq strip failed — settings.json left unchanged |"
     wire_failed=1
@@ -489,24 +543,89 @@ wire_hooks() {
       wire_failed=1
     fi
   done
-  if [[ "$wire_failed" -ne 0 ]]; then
-    echo ""
-    echo "**Hooks deploy FAILED — bodies installed, wiring or retired-entry removal incomplete; retired bodies kept. Check settings.json and its permissions, then rerun --hooks**"
+  # The strip only reads `command` strings split on whitespace and skips shapes it
+  # cannot read, so check the file as it now is: a retired name in any command or
+  # args string at any depth under .hooks (body_refs) is still wired. Slurped, so a
+  # file that stopped being exactly one object since the gate makes the check fail.
+  # Output, per name: a JSON line [name, null] if referenced anywhere, a [name, event] line per
+  # event key whose value references it, and last the marker [name, true, N] where N is the
+  # number of those lines, so the marker means "this name is fully checked". The check counts
+  # as done only when every name has its marker as its last line and N matches the lines seen:
+  # a jq that exits 0 with no output, or whose output is cut short or filtered (killed,
+  # shimmed, out of memory) must not read as "nothing is wired".
+  local still="" still_known=1 line pfx cnt kmark done_mark
+  if [[ "$have_retired" -eq 1 ]]; then
+    if ! still=$(jq -rs --argjson ns "$retired_json" "$_retired_jq_defs"'
+        if length == 1 and (.[0] | type) == "object" then
+          .[0].hooks as $h | $ns[] as $n
+          | [ (if ($h | body_refs($n)) then [$n, null] else empty end),
+              (if ($h | type) == "object" then $h | to_entries[] | select(.value | body_refs($n)) | [$n, .key] else empty end)
+            ] as $ls
+          | ($ls[] | tojson), ([$n, true, ($ls | length)] | tojson)
+        else error("settings.json is not a single object") end
+      ' "$MEMBRANE_SETTINGS_FILE" 2>/dev/null); then
+      still_known=0
+    fi
+    for name in "${FORGE_HOOK_RETIRED[@]}"; do
+      pfx='["'"$name"'",true,'; cnt=0; kmark=""; done_mark=0
+      while IFS= read -r line; do
+        case "$line" in
+          "$pfx"*']') kmark="${line#"$pfx"}"; kmark="${kmark%]}"; done_mark=1 ;;
+          '["'"$name"'",'*) cnt=$((cnt + 1)); if [[ "$done_mark" -eq 1 ]]; then still_known=0; fi ;;
+        esac
+      done <<<"$still"
+      [[ "$done_mark" -eq 1 && "$kmark" =~ ^[0-9]+$ && "$kmark" -eq "$cnt" ]] || still_known=0
+    done
+    if [[ "$still_known" -eq 0 ]]; then
+      still=""
+      echo "| retired hooks | ERROR | could not check whether retired hooks are still wired — bodies kept; fix settings.json, then rerun --hooks |"
+      wire_failed=1
+    fi
   fi
+  if [[ "$still_known" -eq 1 ]]; then
+    for name in "${FORGE_HOOK_RETIRED[@]}"; do
+      if [[ $'\n'"$still"$'\n' == *$'\n''["'"$name"'",null]'$'\n'* ]]; then
+        if [[ -e "$MEMBRANE_HOOKS/$name" || -L "$MEMBRANE_HOOKS/$name" ]]; then
+          echo "| retired hooks | ERROR | $name is still wired in settings.json — file kept; remove the entry by hand, then rerun --hooks |"
+        else
+          echo "| retired hooks | ERROR | $name is still wired in settings.json — remove the entry by hand, then rerun --hooks |"
+        fi
+        wire_failed=1
+      fi
+    done
+    # "entry removed" rows only for entries that are gone, per name and per event.
+    for i in "${!rm_names[@]}"; do
+      ev="${rm_evs[$i]}"
+      if [[ $'\n'"$still"$'\n' != *$'\n''["'"${rm_names[$i]}"'",'"$ev"']'$'\n'* ]]; then
+        if [[ "$ev" =~ ^\"[A-Za-z]+\"$ ]]; then ev="${ev:1:${#ev}-2}"; fi
+        echo "| ${rm_names[$i]} | RETIRED | entry removed from $ev |"
+      fi
+    done
+  fi
+  if [[ "$wire_failed" -eq 0 ]]; then _hooks_wired_clean=1; fi
   return "$wire_failed"
 }
 # Unlink retired hook bodies (see FORGE_HOOK_RETIRED). Runs AFTER wire_hooks has
 # stripped their settings.json entries, so nothing is wired to a missing file.
 # rm -f only; one RETIRED row per body actually removed, nothing for an absent one.
+# Removes nothing unless wire_hooks reported the all-clear (_hooks_wired_clean).
 unlink_retired_hooks() {
-  local name
+  local name rc=0
+  if [[ "$_hooks_wired_clean" -ne 1 ]]; then
+    echo "| retired hooks | ERROR | retired bodies not removed — the wiring step did not finish clean |"
+    return 1
+  fi
   for name in "${FORGE_HOOK_RETIRED[@]}"; do
     if [[ -e "$MEMBRANE_HOOKS/$name" || -L "$MEMBRANE_HOOKS/$name" ]]; then
-      rm -f "$MEMBRANE_HOOKS/$name"
-      echo "| $name | RETIRED | body removed from $MEMBRANE_HOOKS |"
+      if rm -f "$MEMBRANE_HOOKS/$name"; then
+        echo "| $name | RETIRED | body removed from $MEMBRANE_HOOKS |"
+      else
+        echo "| $name | ERROR | could not remove the retired body from $MEMBRANE_HOOKS |"
+        rc=1
+      fi
     fi
   done
-  return 0   # must end truthy: the script runs under `set -e`
+  return "$rc"
 }
 
 deploy_hooks() {
@@ -516,7 +635,10 @@ deploy_hooks() {
     echo "| hooks | SKIP | $FORGE_HOOKS not found |"
     return 0
   fi
-  (umask go-w; mkdir -p -- "$MEMBRANE_HOOKS")
+  if ! (umask go-w; mkdir -p -- "$MEMBRANE_HOOKS"); then
+    echo "| hooks | ERROR | could not create $MEMBRANE_HOOKS — hooks not deployed |"
+    return 1
+  fi
   # Whoever can write the folder can replace a 755 body by rename: close it (a safe mode is left alone).
   if ! _hook_mode_safe "$MEMBRANE_HOOKS" -L; then
     chmod go-w -- "$MEMBRANE_HOOKS" || true
@@ -536,7 +658,10 @@ deploy_hooks() {
     # Fixed 755, never the source's mode: a group-writable forge checkout must
     # not make the deployed hook (which runs on every prompt) group-writable.
     # -T: a directory at the destination fails the deploy instead of receiving the file inside it.
-    install -T -m 755 "$f" "$dest"
+    if ! install -T -m 755 "$f" "$dest"; then
+      echo "| $base | ERROR | could not install it to $dest |"
+      return 1
+    fi
     echo "| $base | DEPLOYED | $(stat -c %s "$f") bytes, mode $(stat -c %a "$dest") |"
   done
   if [[ "$any" -eq 0 ]]; then
@@ -545,10 +670,18 @@ deploy_hooks() {
     echo "**Hooks deploy complete — nothing to wire**"
     return 0
   fi
-  wire_hooks
-  unlink_retired_hooks
+  # Explicit statuses, not errexit: this runs the same inside an `if` or without -e.
+  local rc=0
+  wire_hooks || rc=1
+  unlink_retired_hooks || rc=1
+  if [[ "$rc" -ne 0 ]]; then
+    echo ""
+    echo "**Hooks deploy FAILED — bodies installed, wiring or retired-entry removal incomplete; see the ERROR rows above; check settings.json and its permissions, then rerun --hooks**"
+    return 1
+  fi
   echo ""
   echo "**Hooks deploy complete — bodies installed and forge hook entries wired in $MEMBRANE_SETTINGS_FILE**"
+  return 0
 }
 
 # True when a deployed hook body is neither group- nor world-writable.
@@ -599,8 +732,24 @@ verify_hooks() {
   # (contributes to a non-zero exit) rather than warning, and it verifies the
   # MATCHER too: a stale tier-guard matcher without Agent leaves the spawn
   # gate dark while every body byte-compares clean.
-  local row
+  # settings_state: 0 no file, 1 one JSON object, 2 present but unreadable (the
+  # per-row and retired checks are skipped; one row says so).
+  local row settings_state=0
+  if [[ -f "$MEMBRANE_SETTINGS_FILE" ]]; then
+    if ! command -v jq >/dev/null 2>&1; then
+      echo "| settings.json | UNREADABLE | jq was not found — cannot read settings.json; install jq, then run cast-deploy.sh --verify-hooks |"
+      errors=$((errors + 1))
+      settings_state=2
+    elif ! _settings_is_one_object; then
+      echo "| settings.json | UNREADABLE | not valid JSON, or not a single JSON object — fix it by hand, then run cast-deploy.sh --hooks |"
+      errors=$((errors + 1))
+      settings_state=2
+    else
+      settings_state=1
+    fi
+  fi
   for row in "${FORGE_HOOK_WIRING[@]}"; do
+    [[ "$settings_state" -ne 2 ]] || break
     _wiring_parts "$row"
     [[ -f "$FORGE_HOOKS/$_w_base" ]] || continue
     if [[ ! -f "$MEMBRANE_SETTINGS_FILE" ]]; then
@@ -612,11 +761,20 @@ verify_hooks() {
     # so an entry with an empty matcher (tier-routing's "match everything")
     # stays distinguishable from no entry at all.
     local live
-    live=$(jq -r --arg event "$_w_event" --arg base "$_w_base" "$_retired_jq_defs"'
-      [ (.hooks[$event] // [])[]
-        | select([.hooks[]?.command // ""] | any(refs_name($base)))
-        | .matcher // "" ] | first // "ABSENT"
-    ' "$MEMBRANE_SETTINGS_FILE" 2>/dev/null)
+    # A non-null event value that is not an array, or an entry whose .hooks is
+    # present and not an array, is an error (UNREADABLE), not "no entry".
+    if ! live=$(jq -r --arg event "$_w_event" --arg base "$_w_base" "$_retired_jq_defs"'
+      .hooks[$event] as $arr
+      | (if $arr == null then [] elif ($arr | type) == "array" then $arr else error("event value is not an array") end) as $entries
+      | [ $entries[]
+          | select((if has("hooks") then (if (.hooks | type) == "array" then .hooks else error("entry hooks is not an array") end) else [] end)
+                   | [.[]?.command // ""] | any(refs_name($base)))
+          | .matcher // "" ] | first // "ABSENT"
+    ' "$MEMBRANE_SETTINGS_FILE" 2>/dev/null); then
+      echo "| $_w_base | UNREADABLE | settings.json: .hooks.$_w_event could not be read — fix it, then run cast-deploy.sh --hooks |"
+      errors=$((errors + 1))
+      continue
+    fi
     if [[ "$live" == "ABSENT" ]]; then
       echo "| $_w_base | UNWIRED | body present but no $_w_event entry in settings.json — installed-but-dark |"
       errors=$((errors + 1))
@@ -628,24 +786,45 @@ verify_hooks() {
     fi
   done
 
-  # Retired hooks: still wired anywhere is an error (it fires next to, or
-  # instead of, its replacement); a leftover body that nothing runs is only a
-  # warning (the next --hooks unlinks it) and does not count.
-  local name ev
+  # Retired hooks: still wired anywhere (a name in any command or args string under
+  # .hooks) is an error (it fires next to, or instead of, its replacement); a
+  # leftover body that nothing references is only a warning (the next --hooks
+  # unlinks it) and does not count. The query is captured first, so a failure
+  # is one UNREADABLE row, not a silent "nothing wired". Events come out as JSON.
+  local name ev evs known
   for name in "${FORGE_HOOK_RETIRED[@]}"; do
-    if [[ -f "$MEMBRANE_SETTINGS_FILE" ]]; then
+    known=1   # 1: settings.json checked (or absent); 0: could not be determined
+    if [[ "$settings_state" -eq 2 ]]; then
+      known=0
+    elif [[ "$settings_state" -eq 1 ]]; then
+      if ! evs=$(jq -r --arg n "$name" "$_retired_jq_defs"'
+        .hooks // empty
+        | if type == "object" then
+            (to_entries[] | select(.value | body_refs($n)) | .key | tojson),
+            (select([(.command, .args) | .. | strings] | any(names_body($n))) | null | tojson)
+          else
+            (select(body_refs($n)) | null | tojson)
+          end' "$MEMBRANE_SETTINGS_FILE" 2>/dev/null); then
+        echo "| $name | UNREADABLE | settings.json: could not check whether $name is still wired — fix it, then run cast-deploy.sh --hooks |"
+        errors=$((errors + 1))
+        known=0
+        evs=""
+      fi
       while IFS= read -r ev; do
         [[ -n "$ev" ]] || continue
-        echo "| $name | RETIRED-WIRED | still wired in settings.json under $ev — run cast-deploy.sh --hooks |"
+        known=2   # referenced
+        if [[ "$ev" == null ]]; then ev="settings.json"
+        elif [[ "$ev" =~ ^\"[A-Za-z]+\"$ ]]; then ev="${ev:1:${#ev}-2}"; fi
+        echo "| $name | RETIRED-WIRED | still wired in settings.json under $ev — run cast-deploy.sh --hooks, and remove the entry by hand if it stays |"
         errors=$((errors + 1))
-      done < <(jq -r --arg n "$name" "$_retired_jq_defs"'
-        (.hooks // {}) | if type == "object" then to_entries[] else empty end
-        | select((.value | type) == "array")
-        | select([.value[]?.hooks[]?.command] | any(refs_name($n)))
-        | .key' "$MEMBRANE_SETTINGS_FILE" 2>/dev/null)
+      done <<< "$evs"
     fi
     if [[ -e "$MEMBRANE_HOOKS/$name" || -L "$MEMBRANE_HOOKS/$name" ]]; then
-      echo "| $name | RETIRED-BODY | warning: retired body still in $MEMBRANE_HOOKS (unused; the next cast-deploy.sh --hooks removes it) |"
+      if [[ "$known" -eq 1 ]]; then
+        echo "| $name | RETIRED-BODY | warning: retired body still in $MEMBRANE_HOOKS (unused; the next cast-deploy.sh --hooks removes it) |"
+      else
+        echo "| $name | RETIRED-BODY | warning: retired body still in $MEMBRANE_HOOKS (kept until settings.json no longer references it) |"
+      fi
     fi
   done
 
@@ -655,7 +834,7 @@ verify_hooks() {
   else
     echo "**$errors hook issue(s) need attention**"
   fi
-  return $errors
+  return $((errors > 0))
 }
 
 # --- Settings defaults: apply forge defaults to membrane settings.json with
@@ -670,40 +849,66 @@ apply_settings_defaults() {
     echo "| settings | SKIP | jq not found — cannot apply defaults |"
     return 1
   fi
-  [[ -f "$MEMBRANE_SETTINGS_FILE" ]] || echo '{}' > "$MEMBRANE_SETTINGS_FILE"
-  if ! jq -e . "$MEMBRANE_SETTINGS_FILE" >/dev/null 2>&1; then
-    echo "| settings | ERROR | not valid JSON — refusing to touch it |"
+  if [[ ! -f "$MEMBRANE_SETTINGS_FILE" ]] && ! echo '{}' > "$MEMBRANE_SETTINGS_FILE"; then
+    echo "| settings | ERROR | could not create $MEMBRANE_SETTINGS_FILE — nothing applied |"
+    return 1
+  fi
+  if ! _settings_is_one_object; then
+    echo "| settings | ERROR | not valid JSON, or not a single JSON object — refusing to touch it |"
     return 1
   fi
   # One-time backup before the first managed write.
-  if [[ ! -f "$MEMBRANE_SETTINGS_FILE.pre-forge-settings.bak" ]]; then
-    cp "$MEMBRANE_SETTINGS_FILE" "$MEMBRANE_SETTINGS_FILE.pre-forge-settings.bak"
+  if [[ ! -f "$MEMBRANE_SETTINGS_FILE.pre-forge-settings.bak" ]] \
+     && ! cp "$MEMBRANE_SETTINGS_FILE" "$MEMBRANE_SETTINGS_FILE.pre-forge-settings.bak"; then
+    echo "| settings | ERROR | could not write the one-time backup — settings.json left unchanged |"
+    return 1
   fi
-  local row key value tmp
+  local row key value tmp failed=0
   for row in "${FORGE_SETTINGS_DEFAULTS[@]}"; do
     key="${row%%|*}"
     value="${row#*|}"
     # Check if key already exists
     if jq -e --arg k "$key" 'has($k)' "$MEMBRANE_SETTINGS_FILE" >/dev/null 2>&1; then
-      local current
-      current=$(jq -r --arg k "$key" '.[$k]' "$MEMBRANE_SETTINGS_FILE")
-      if [[ "$current" == "$value" ]]; then
-        echo "| $key | OK | $value (already set) |"
-      else
-        echo "| $key | KEPT | user value: $current (forge default: $value) |"
+      # Both sides as compact JSON so a string "250000" never equals the number 250000. Empty
+      # output with status 0 (a killed or shimmed jq) is a failed read, never a value.
+      local current default
+      if ! current=$(jq -c --arg k "$key" '.[$k]' "$MEMBRANE_SETTINGS_FILE") || [[ -z "$current" ]] \
+         || ! default=$(jq -cn --argjson v "$value" '$v') || [[ -z "$default" ]]; then
+        echo "| $key | ERROR | could not read the current value — settings.json left unchanged |"
+        failed=1
+        continue
       fi
+      # Equality is decided inside jq (250000.0 equals 250000, the string "250000" does not):
+      # exit 0 = same, 1 = different, anything else = the compare failed.
+      local eqrc=0
+      jq -e --arg k "$key" --argjson v "$value" '.[$k] == $v' "$MEMBRANE_SETTINGS_FILE" >/dev/null 2>&1 || eqrc=$?
+      case "$eqrc" in
+        0) echo "| $key | OK | $default (already set) |" ;;
+        1) echo "| $key | KEPT | user value: $current (forge default: $default) |" ;;
+        *) echo "| $key | ERROR | could not compare the current value — settings.json left unchanged |"
+           failed=1 ;;
+      esac
     else
       tmp="$MEMBRANE_SETTINGS_FILE.tmp.$$"
-      if jq --arg k "$key" --argjson v "$value" '. + {($k): $v}' "$MEMBRANE_SETTINGS_FILE" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]] \
+      # has() inside the merge: a failed query above can never overwrite the user's own value.
+      # The merge must also have added the key (it differs from the file): one that kept an
+      # existing value means the query above failed, so it is an error, not a SET.
+      if jq --arg k "$key" --argjson v "$value" 'if has($k) then . else . + {($k): $v} end' "$MEMBRANE_SETTINGS_FILE" > "$tmp" 2>/dev/null && [[ -s "$tmp" ]] \
+         && jq -en --slurpfile a "$MEMBRANE_SETTINGS_FILE" --slurpfile b "$tmp" '$a[0] != $b[0]' >/dev/null 2>&1 \
          && _keep_settings_mode "$tmp" && mv "$tmp" "$MEMBRANE_SETTINGS_FILE"; then
         echo "| $key | SET | $value |"
       else
         rm -f "$tmp"
         echo "| $key | ERROR | jq merge failed — settings.json left unchanged |"
+        failed=1
       fi
     fi
   done
   echo ""
+  if [[ "$failed" -ne 0 ]]; then
+    echo "**Settings defaults FAILED — check settings.json and its permissions, then rerun --settings**"
+    return 1
+  fi
   echo "**Settings defaults applied**"
   return 0
 }
@@ -716,8 +921,8 @@ verify_settings() {
     echo "| settings | MISSING | no $MEMBRANE_SETTINGS_FILE — run cast-deploy.sh --settings |"
     return 1
   fi
-  if ! jq -e . "$MEMBRANE_SETTINGS_FILE" >/dev/null 2>&1; then
-    echo "| settings | ERROR | not valid JSON |"
+  if ! _settings_is_one_object; then
+    echo "| settings | ERROR | not valid JSON, or not a single JSON object |"
     return 1
   fi
   local row key value
@@ -728,22 +933,30 @@ verify_settings() {
       echo "| $key | MISSING | forge default not set — run cast-deploy.sh --settings |"
       errors=$((errors + 1))
     else
-      local current
-      current=$(jq -r --arg k "$key" '.[$k]' "$MEMBRANE_SETTINGS_FILE")
-      if [[ "$current" == "$value" ]]; then
-        echo "| $key | OK | $value |"
-      else
-        echo "| $key | USER-VALUE | $current (forge default: $value) |"
+      local current default
+      if ! current=$(jq -c --arg k "$key" '.[$k]' "$MEMBRANE_SETTINGS_FILE") || [[ -z "$current" ]] \
+         || ! default=$(jq -cn --argjson v "$value" '$v') || [[ -z "$default" ]]; then
+        echo "| $key | ERROR | could not read the current value |"
+        errors=$((errors + 1))
+        continue
       fi
+      local eqrc=0
+      jq -e --arg k "$key" --argjson v "$value" '.[$k] == $v' "$MEMBRANE_SETTINGS_FILE" >/dev/null 2>&1 || eqrc=$?
+      case "$eqrc" in
+        0) echo "| $key | OK | $default |" ;;
+        1) echo "| $key | USER-VALUE | $current (forge default: $default) |" ;;
+        *) echo "| $key | ERROR | could not compare the current value |"
+           errors=$((errors + 1)) ;;
+      esac
     fi
   done
   echo ""
   if [[ $errors -eq 0 ]]; then
     echo "**All settings defaults verified**"
   else
-    echo "**$errors setting(s) missing**"
+    echo "**$errors setting(s) missing or unreadable**"
   fi
-  return $errors
+  return $((errors > 0))
 }
 
 # --- Retired skills (see FORGE_SKILL_RETIRED). ---
@@ -812,7 +1025,7 @@ fi
 
 if [[ "${1:-}" == "--hooks" ]]; then
   deploy_hooks
-  exit 0
+  exit $?
 fi
 
 if [[ "${1:-}" == "--verify-hooks" ]]; then
@@ -822,7 +1035,7 @@ fi
 
 if [[ "${1:-}" == "--settings" ]]; then
   apply_settings_defaults
-  exit 0
+  exit $?
 fi
 
 if [[ "${1:-}" == "--verify-settings" ]]; then
@@ -893,7 +1106,7 @@ if [[ "${1:-}" == "--verify" ]]; then
   else
     echo "**$errors item(s) need attention**"
   fi
-  exit $errors
+  exit $((errors > 0))
 fi
 
 # --- Scripts deploy/verify ---
@@ -945,7 +1158,7 @@ verify_scripts() {
   else
     echo "**$errors script(s) need attention**"
   fi
-  exit $errors
+  exit $((errors > 0))
 }
 
 if [[ "${1:-}" == "--rules" ]]; then
@@ -1041,7 +1254,7 @@ if [[ "${1:-}" == "--all" ]]; then
   echo ""
   deploy_rules
   echo ""
-  deploy_hooks
+  deploy_hooks || exit 1
   echo ""
-  apply_settings_defaults
+  apply_settings_defaults || exit 1
 fi
