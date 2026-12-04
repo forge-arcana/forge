@@ -262,7 +262,7 @@ Gate arts spawn at opus tier and run with their full fan-out — the single-agen
 
 ### Phase Gate Commits
 
-Smith commits at every phase gate via `/wrap`. This is a bounded override of the No Auto-Commit rule: invoking smith delegates commit authority for this build. Heats inside a phase are not committed separately.
+Smith commits at every phase gate via `/wrap`. This is a bounded use of the "Commit at a Verified End Point" rule: invoking smith delegates commit authority for this build, and each phase gate is its end point. Heats inside a phase are not committed separately.
 
 When smith invokes `/wrap`, skip all of wrap's prompts (commit confirmation, push decision, doc updates): lint, stage, save context, commit. Do not push.
 
@@ -363,7 +363,6 @@ Two files persist smith state:
 
 ## Hard Rules
 
-1. No `&&`, `;` or `||` chaining in any shell call, by smith or apprentices. Paste this rule into every apprentice brief.
-2. No diff leaves a phase unevaluated: T2 and T3 heats take their 2d pass even when the code looks fine; T1 diffs are reviewed, batched and untrimmed, at the next phase gate.
-3. Ask the user only at the prompts this skill names (Touchstone, Pitch, visual-identity pick, convergence stall or cap, blueprint-intent change, Atlas offer) or when arts conflict and smith cannot resolve it. Decide everything else.
-4. Persist the ledger before any milestone or likely interruption.
+1. No diff leaves a phase unevaluated: T2 and T3 heats take their 2d pass even when the code looks fine; T1 diffs are reviewed, batched and untrimmed, at the next phase gate.
+2. Ask the user only at the prompts this skill names (Touchstone, Pitch, visual-identity pick, convergence stall or cap, blueprint-intent change, Atlas offer) or when arts conflict and smith cannot resolve it. Decide everything else.
+3. Persist the ledger before any milestone or likely interruption.

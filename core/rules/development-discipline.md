@@ -14,17 +14,13 @@
 
 Lead with the answer. No preamble, no restating the question, no recap unless asked. No performed-honesty words ("honestly", "to be honest", "truthfully", "genuinely", "truly", "really", "to be fair"); domain content that means honesty, such as a pitch's "founder-honest numbers", is exempt. No hedging ("you might consider", "perhaps"); if unsure, say so once and give your best read. No stacked intensifiers. If a sentence would survive being cut, cut it.
 
-## HARD RULE — No Command Chaining in Bash — EVER
-
-Don't chain with `&&`, `;` or `||`; use `git -C <path>` rather than `cd <path> && git …`. Claude Code checks each subcommand of a chain separately, so a chain prompts whenever any part is unapproved, and a `cd` combined with a redirect can prompt; single commands keep approvals and failures attributable. Explore and Plan agents start without this file, so say it in their briefs.
-
 ## HARD RULE — Fence Every Subagent Brief
 
 A brief that omits boundaries is read as permission. Every subagent or delegated-worker brief states (1) the single directory it may write to and (2) "do not delete, create, install, or run anything outside it, and never touch another agent's or the parent's directories". Research agents also get "web and read-only inspection only: no local installs, no deletions, no service or GPU actions"; workers acting on a machine also get "no sudo, no service restarts, HTTP-only against shared services". Deletion is the one action the next call cannot undo, and an agent acting on an ownership inference deletes confidently.
 
-## HARD RULE — No Auto-Commit
+## HARD RULE — Commit at a Verified End Point
 
-Don't commit on finishing a piece of work. Ask "Ready to wrap up?" ("Yes, run /wrap" / "Not yet") so the pre-commit ritual runs. Exception: the user delegates commit authority for one multi-step build (e.g. `/smith` phase gates), bounded to that invocation.
+When a unit of work reaches its end point, run `/wrap`, push, and run `/pass` without asking; never commit mid-work. The end point holds when all of these are true: the asked work is done; a check that exercises the change has passed; the arts that apply have really run and are recorded; no question to the user is pending; no background process the session started is still running; only files this session touched are staged, never another session's uncommitted work. Still ask, through a multi-choice prompt, before: pushing to a public repository; committing into a second repository (such as a separate docs repo); deleting a stray `CLAUDE.md` that shadows `AGENTS.md`; committing past a blocked arts gate; any deploy, release or publish. After each unprompted push, send the user one short note through the project's notifier, where one is set, naming the repo and the commit subject. A session opts out when the user says to ask before commits; auto-pass keeps its own opt-out.
 
 ## HARD RULE — No AI / Agent Attribution in Commits
 
@@ -56,7 +52,7 @@ When you change code that can be run, built or type-checked, run a check that ex
 
 ## HARD RULE — Clean Up the Worktrees, Clones and Processes You Create
 
-A git worktree, isolated subagent worktree or release clone you create is yours to remove when its work ends. Remove a release clone once that release is live, keeping only the current one. Remove a side worktree once its branch is merged or abandoned (`git worktree remove`, then `git branch -d`). Remove a subagent's worktree once its commits are merged, in the same turn. First check for uncommitted files and commits not on main, and keep anything that holds work. The same holds for processes you start: browsers, emulators, dev servers and background runs stop when the work that needed them ends, and before proposing `/wrap` you check none are left. Heavy commands (test suites, builds, emulators, headless browsers) run through the machine's memory gate where one is installed (`testgate -- <cmd>`). A hook adds the gate to a command that stands alone, so run each heavy command as its own Bash call rather than inside a chain or subshell. Write the clean-up into the procedure that creates them (runbook, build script), not into memory.
+A git worktree, isolated subagent worktree or release clone you create is yours to remove when its work ends. Remove a release clone once that release is live, keeping only the current one. Remove a side worktree once its branch is merged or abandoned (`git worktree remove`, then `git branch -d`). Remove a subagent's worktree once its commits are merged, in the same turn. First check for uncommitted files and commits not on main, and keep anything that holds work. The same holds for processes you start: browsers, emulators, dev servers and background runs stop when the work that needed them ends, and before running `/wrap` you check none are left. Heavy commands (test suites, builds, emulators, headless browsers) run through the machine's memory gate where one is installed (`testgate -- <cmd>`). A hook adds the gate to a command that stands alone, so run each heavy command as its own Bash call rather than inside a chain or subshell. Write the clean-up into the procedure that creates them (runbook, build script), not into memory.
 
 ## HARD RULE — Context Hygiene — A Session Is a Task
 
@@ -64,7 +60,7 @@ At a task boundary, suggest `/clear` before unrelated work (or run `/pass` when 
 
 ## HARD RULE — Builds Go Through the Forge Arts (founder standing order)
 
-Any feature, redesign or multi-file change runs through the arts without asking. Build with `/smith` (one-file fixes may be done directly). Before commit, gate with the arts that apply: `/poke` (code), `/pound` (adversarial QA), `/preen` (UI, with screenshots); fix findings in the same pass, then propose `/wrap`. Say in one line which arts will run when you start. When the founder names a reference product, match that product's actual model.
+Any feature, redesign or multi-file change runs through the arts without asking. Build with `/smith` (one-file fixes may be done directly). Before commit, gate with the arts that apply: `/poke` (code), `/pound` (adversarial QA), `/preen` (UI, with screenshots); fix findings in the same pass, then run `/wrap`. Say in one line which arts will run when you start. When the founder names a reference product, match that product's actual model.
 
 ## HARD RULE — Prior Art Before Bespoke (founder standing order)
 

@@ -63,7 +63,6 @@ Spawn N sonnet-tier subagents per art (poke + press) in a single parallel batch,
 ```
 You are {{PERSONA}}. Analyze the following project evidence
 for {{TASK_DESCRIPTION}}.
-Do not chain bash commands with &&, ; or ||. One command per call.
 Do not run forge-scan.sh — evidence is provided below.
 
 PROJECT CONTEXT:
@@ -159,7 +158,7 @@ After presenting the report, suggest:
 - "Report saved to `memory/YYYY-MM-DD-temper-report.md` — delete when done acting on it."
 - "Want me to fix the confirmed criticals? Specify by finding title."
 - "Run `/pound` for adversarial QA on the weak dimensions."
-- Ask the user — using your harness's multi-choice prompt if available, otherwise inline — "Ready to wrap up?" with options "Yes, run /wrap" / "Not yet".
+- When the end-point conditions of the "Commit at a Verified End Point" rule hold, run `/wrap`; ask — using your harness's multi-choice prompt if available, otherwise inline — only in that rule's still-ask cases.
 
 ## Notes
 

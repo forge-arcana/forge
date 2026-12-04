@@ -88,11 +88,12 @@ The skill also recognizes paths in parentheses — e.g., `(/path/to/docs-repo)` 
 - Create the commit
 
 ## Step 6: Push Decision
-- Ask the user — using your harness's multi-choice prompt if available, otherwise inline — and don't push automatically
-  - Options: "Yes, push" / "No, keep local"
-- This prompt is the user-review gate for the sonnet-tier work above: present the commit message and a summary of any doc updates in full alongside it, so the user reviews them before anything leaves the machine
-- Only push after explicit user confirmation
-- If the user declines, skip the push
+- Push without a prompt when the end-point conditions of the "Commit at a Verified End Point" rule hold (asked work done, a check that exercises the change passed, applicable arts run and recorded, no question pending, no session-started background process running, only this session's files staged) and the repo is private.
+- Decide public or private from the remote's visibility: use the host CLI where available (for example `gh repo view --json visibility`). A result that is not clearly private (CLI missing, not signed in, no remote host recognised, any error) counts as public.
+- Ask first, through your harness's multi-choice prompt if available, otherwise inline, with options "Yes, push" / "No, keep local" and the commit message plus a summary of any doc updates alongside, in these cases only: the repo is public or unknown; the commit went into a second repository (the docs repo of Step 3b); the commit was made past a blocked arts gate (Step 2b skip); the push is a deploy, release or publish. Only push after explicit confirmation; if declined, skip the push.
+- After each unprompted push, send the user one short note through the project's notifier, where one is set, naming the repo and the commit subject. No notifier: print the same line in the closing message.
+- Invoked by `/smith`: do not push (see smith's phase-gate rule).
+- A session the user told to ask before commits asks at this step too.
 
 ## Step 7: Fresh Context
-- The commit is the natural break point. If `bash "$HOME/.claude/skills/pass/pass.sh" status` reports auto, run `/pass`. Otherwise tell the user in one line: "`/clear` for unrelated next work, `/compact` to carry this context on." Both are user commands; the agent can't run them.
+- The commit and push are the natural break point. Do not ask: proceed to the pass step per the Auto-Pass rule. If `bash "$HOME/.claude/skills/pass/pass.sh" status` reports auto, run `/pass`. Otherwise tell the user in one line: "`/clear` for unrelated next work, `/compact` to carry this context on." Both are user commands; the agent can't run them.

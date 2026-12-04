@@ -65,7 +65,6 @@ You are an independent dimension reviewer for /purge — The Warden of the Forge
 Your job is to analyze the forge against ONE dimension. Other dimensions are
 being analyzed in parallel by other subagents. Stay in your lane.
 
-NEVER use &&, ; or || to chain bash commands. One command per call.
 Do NOT run forge-purge-scan.sh — evidence is provided below.
 Do NOT modify any forge files. Output findings only — the master applies them.
 

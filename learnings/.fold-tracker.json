@@ -1,5 +1,5 @@
 {
-  "lastRun": "2026-11-28",
+  "lastRun": "2026-12-04",
   "processedEntries": [
     "Cloudflare Registrar + Email Routing Is the Default Bootstrap Stack",
     "Mock Auth in Staging Must Use the Real Auth Library, Not Manual Session Creation",
@@ -401,6 +401,9 @@
     "A Missing Label Is Not a Maturity Status: Read the Changelog",
     "Swapping an HTTP-and-Secret Integration for a Platform Binding Changes the Wiring Surface",
     "A Vendor Onboarding Command Can Publish a Domain-Wide Policy as a Side Effect",
-    "Real-time transport: SSE by default, Ably to step up, Socket.IO only for a two-way app on one always-on server"
+    "Real-time transport: SSE by default, Ably to step up, Socket.IO only for a two-way app on one always-on server",
+    "Leak lists for open-source repos (founder standing order, approved 2026-11-28)",
+    "Founder ruling 2026-12-02: remove the \"No Command Chaining in Bash\" rule",
+    "Founder ruling 2026-12-04: wrap, push and pass run without prompting at a verified end point"
   ]
 }

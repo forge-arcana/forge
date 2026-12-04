@@ -29,4 +29,3 @@ Before each heat, smith scans the dependency graph for work whose inputs are sat
 5. **Context loading**: Apprentices receive the relevant blueprint sections, the project's `AGENTS.md` (legacy: `CLAUDE.md` if not yet migrated), stack guide, and any evidence they need. They do not read the smith ledger or smith learnings — that's the master's domain.
 6. **No overlapping dependencies**: Do not fan out heats that modify the same files or modules. Build fan-out is only for truly independent code paths.
 7. **Merge conflicts**: If two apprentices modify the same file, smith resolves the merge and records it in Layer 3 (apprentice proficiency) as a learning.
-8. **No command chaining**: apprentices never use `&&`, `;`, or `||` to chain bash commands. Copy this rule verbatim into every apprentice prompt.

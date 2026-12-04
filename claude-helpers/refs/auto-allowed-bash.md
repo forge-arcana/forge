@@ -72,13 +72,9 @@ The shorthand commands are skills, not rules-file text. Their behaviour is owned
 
 ## Bash Rules and Permissions
 
-### No Command Chaining
-
-The rule text is owned by `core/rules/development-discipline.md` ("No Command Chaining in Bash — EVER") and deploys in the FORGE-RULES block. Claude Code specifics: the permission matcher keys on a command's first token, so one command per Bash call; for git in another directory use `git -C <path>`; instruct subagents explicitly.
-
 ### Permissions
 
-The reference shape is `claude-helpers/refs/permissions-template.json`: `Read`, `Write`, `Edit`, `Glob`, `Grep`, `WebFetch(*)`, `WebSearch(*)`, `Bash(*)`, `Agent`, `TodoWrite`, `NotebookEdit`. `Bash(*)` and `WebFetch(*)` are blanket allows — the template carries no `deny` or `ask` list, so no shell command and no domain prompts, including `rm`, `git push`, `git reset`, `git clean` and `git restore`. Restraint on those commands comes from the HARD RULES (No Auto-Commit, Only /forge Writes to Forge), not from the permission system. A membrane that wants prompts on destructive commands adds its own `permissions.ask` entries.
+The reference shape is `claude-helpers/refs/permissions-template.json`: `Read`, `Write`, `Edit`, `Glob`, `Grep`, `WebFetch(*)`, `WebSearch(*)`, `Bash(*)`, `Agent`, `TodoWrite`, `NotebookEdit`. `Bash(*)` and `WebFetch(*)` are blanket allows — the template carries no `deny` or `ask` list, so no shell command and no domain prompts, including `rm`, `git push`, `git reset`, `git clean` and `git restore`. Restraint on those commands comes from the HARD RULES (Commit at a Verified End Point, Only /forge Writes to Forge), not from the permission system. A membrane that wants prompts on destructive commands adds its own `permissions.ask` entries.
 
 ---
 

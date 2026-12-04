@@ -280,7 +280,7 @@ If nothing changed in the cycle: `✓ Membrane synced.` and skip the report.
 After the DONE report (and only when the target is a project, not the forge repo itself), output:
 > **FORGE ENABLED** — all forge skills and art auto-invocation are active for this session.
 
-Do NOT commit the project's own changes. Ask the user — using your harness's multi-choice prompt if available, otherwise inline — "Ready to wrap up?" with options "Yes, run /wrap" / "Not yet".
+The forge cycle itself does not commit the project's own changes; that happens only through the `/wrap` ritual. When the end-point conditions of the "Commit at a Verified End Point" rule hold, run `/wrap` without asking; ask — using your harness's multi-choice prompt if available, otherwise inline — only in that rule's still-ask cases.
 
 ## No Project Names Rule
 
